@@ -7,6 +7,7 @@ import { startReengagementWorker, getReengagementWorker } from './queue/workers/
 import { startSellerNotificationWorker, stopSellerNotificationWorker } from './queue/workers/seller-notification.worker.js';
 import { ensureSeedData } from './db/seed.js';
 import { startDbKeepalive, stopDbKeepalive } from './db/keepalive.js';
+import { startAgentProbe, stopAgentProbe } from './agent/agent-probe.js';
 
 async function main() {
   const server = await buildServer();
@@ -46,11 +47,15 @@ async function main() {
   startDbKeepalive();
   server.log.info('DB keepalive started (4 min interval)');
 
+  const probeMinutes = startAgentProbe();
+  server.log.info(probeMinutes > 0 ? `OpenAI health probe started (every ${probeMinutes} min)` : 'OpenAI health probe disabled');
+
   // Graceful shutdown
   const shutdown = async (signal: string) => {
     server.log.info(`Received ${signal}, shutting down gracefully...`);
 
     stopDbKeepalive();
+    stopAgentProbe();
 
     const messageWorker = getMessageWorker();
     if (messageWorker) { await messageWorker.close(); server.log.info('Message worker closed'); }

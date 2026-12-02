@@ -10,7 +10,7 @@ interface AgentLogEntry {
   id: string;
   at: string;
   level: 'error' | 'warn';
-  source: 'message' | 'tool' | 'fallback' | 'send';
+  source: 'message' | 'tool' | 'fallback' | 'send' | 'probe';
   kind?: string;
   message: string;
   detail?: string;
@@ -35,6 +35,7 @@ const SOURCE_LABEL: Record<AgentLogEntry['source'], string> = {
   tool: 'Ferramenta',
   fallback: 'Loop da IA',
   send: 'Envio WhatsApp',
+  probe: 'Checagem automática',
 };
 
 function formatDateTime(iso: string): string {

@@ -1,13 +1,21 @@
 // Tracks whether the AI agent is currently able to answer leads, so the CRM
-// panel can show an alert (e.g. OpenAI out of credits). Panel-only: this is
-// never sent to sellers or leads. State lives in Redis so it is shared by all
-// workers and survives restarts.
+// panel can show an alert (e.g. OpenAI out of credits). Outages that stop the
+// AI entirely also go to the admin's WhatsApp (ADMIN_ALERT_PHONE). Never sent
+// to sellers or leads. State lives in Redis so it is shared by all workers and
+// survives restarts.
 import { Redis } from 'ioredis';
 import { emit } from '../realtime/emitter.js';
+import { sendAdminAlert } from './admin-alert.js';
 
 const KEY = 'agent:health';
 const LOGS_KEY = 'agent:logs';
 const MAX_LOGS = 1000;
+// Set while the admin has been alerted about the current outage; expires so a
+// long outage is re-announced every ADMIN_REMINDER_SECONDS.
+const ADMIN_ALERTED_KEY = 'agent:admin-alerted';
+const ADMIN_REMINDER_SECONDS = 6 * 60 * 60;
+// Outages that stop every AI reply — worth waking the admin up for.
+const ADMIN_ALERT_KINDS: AgentFailureKind[] = ['no_credits', 'invalid_key', 'model_unavailable'];
 
 export type AgentFailureKind = 'no_credits' | 'invalid_key' | 'model_unavailable' | 'rate_limited' | 'unknown';
 
@@ -22,6 +30,10 @@ export interface AgentHealth {
 }
 
 let client: Redis | null = null;
+export function agentRedis(): Redis {
+  return redis();
+}
+
 function redis(): Redis {
   if (!client) {
     client = new Redis(process.env.REDIS_URL || 'redis://localhost:6379', {
@@ -32,7 +44,7 @@ function redis(): Redis {
   return client;
 }
 
-export type AgentLogSource = 'message' | 'tool' | 'fallback' | 'send';
+export type AgentLogSource = 'message' | 'tool' | 'fallback' | 'send' | 'probe';
 
 export interface AgentLogContext {
   phone?: string;
@@ -107,12 +119,24 @@ export async function getAgentLogs(limit = 200): Promise<AgentLogEntry[]> {
 
 /** The AI could not answer a lead message: log it and raise the panel alert. */
 export async function recordAgentFailure(err: unknown, ctx: AgentLogContext = {}): Promise<void> {
+  await raiseAgentOutage(err, { source: 'message', countFailure: true, ctx });
+}
+
+/**
+ * Log a failure, raise the panel alert and, for outages that stop the AI
+ * entirely, WhatsApp the admin once (re-sent every few hours while it lasts).
+ */
+export async function raiseAgentOutage(
+  err: unknown,
+  opts: { source: AgentLogSource; countFailure: boolean; ctx?: AgentLogContext },
+): Promise<void> {
   const { kind, message } = classifyAgentError(err);
   const detail = errorDetail(err);
-  await appendAgentLog({ level: 'error', source: 'message', kind, message, detail, ...ctx });
+  await appendAgentLog({ level: 'error', source: opts.source, kind, message, detail, ...opts.ctx });
   try {
     const prev = await getAgentHealth();
     const now = new Date().toISOString();
+    const prevCount = prev.ok ? 0 : prev.failedCount ?? 0;
     const next: AgentHealth = {
       ok: false,
       kind,
@@ -120,11 +144,21 @@ export async function recordAgentFailure(err: unknown, ctx: AgentLogContext = {}
       detail: detail.slice(0, 500),
       since: prev.ok ? now : prev.since ?? now,
       lastAt: now,
-      failedCount: (prev.ok ? 0 : prev.failedCount ?? 0) + 1,
+      failedCount: prevCount + (opts.countFailure ? 1 : 0),
     };
     await redis().set(KEY, JSON.stringify(next));
     emit('agent:health', next);
   } catch { /* never break message handling */ }
+
+  if (ADMIN_ALERT_KINDS.includes(kind)) {
+    try {
+      const first = await redis().set(ADMIN_ALERTED_KEY, kind, 'EX', ADMIN_REMINDER_SECONDS, 'NX');
+      if (first === 'OK') {
+        const sent = await sendAdminAlert(`⚠️ *Autoscar — IA fora do ar*\n\n${message}\n\nOs leads estão recebendo "Desculpe, ocorreu um erro". Detalhes em Relatórios → Logs da IA no CRM.`);
+        if (!sent) await redis().del(ADMIN_ALERTED_KEY); // retry on the next failure
+      }
+    } catch { /* never break message handling */ }
+  }
 }
 
 export function errorDetail(err: unknown): string {
@@ -140,5 +174,9 @@ export async function recordAgentSuccess(): Promise<void> {
     // Only touch Redis/socket when an outage is actually being cleared.
     const deleted = await redis().del(KEY);
     if (deleted > 0) emit('agent:health', { ok: true });
+    const wasAlerted = await redis().del(ADMIN_ALERTED_KEY);
+    if (wasAlerted > 0) {
+      await sendAdminAlert('✅ *Autoscar — IA voltou*\n\nA IA voltou a responder os leads normalmente.');
+    }
   } catch { /* ignore */ }
 }
