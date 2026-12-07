@@ -158,13 +158,21 @@ export default function SellerReportPage() {
     return [...map.values()].sort((a, b) => b.leads - a.leads || b.failed - a.failed);
   }, [data, resolvedIds]);
 
+  // '' = todos os vendedores
+  const [sellerFilter, setSellerFilter] = useState('');
+  const selectedSeller = sellers.find(s => s.key === sellerFilter) ?? null;
+
   const filtered = useMemo(() => {
+    const base = selectedSeller ? [selectedSeller] : sellers;
     const q = search.trim().toLowerCase();
-    if (!q) return sellers;
-    return sellers.filter(s =>
+    if (!q) return base;
+    return base.filter(s =>
       [s.name, s.email, s.phone, s.groupName].some(v => v?.toLowerCase().includes(q)),
     );
-  }, [sellers, search]);
+  }, [sellers, selectedSeller, search]);
+
+  // A exportação segue só o seletor de vendedor: "Todos" exporta tudo do período.
+  const exportSellers = selectedSeller ? [selectedSeller] : sellers;
 
   const totals = useMemo(() => {
     const rows = filtered.flatMap(s => s.rows);
@@ -180,7 +188,7 @@ export default function SellerReportPage() {
 
   const exportCsv = () => {
     const header = ['Data/hora', 'Vendedor', 'E-mail vendedor', 'Telefone vendedor', 'Grupo', 'Lead', 'Telefone lead', 'Veículo', 'Canal', 'Status', 'Erro'];
-    const lines = filtered.flatMap(s => s.rows).map(r => [
+    const lines = exportSellers.flatMap(s => s.rows).map(r => [
       formatDateTime(r.createdAt), r.sellerName, r.sellerEmail, r.sellerPhone, r.groupName,
       r.leadName, r.leadPhone, r.vehicleUrl, channelLabel(r), r.status === 'sent' ? 'Enviado' : 'Falhou', r.error,
     ].map(csvCell).join(';'));
@@ -189,7 +197,10 @@ export default function SellerReportPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `leads-por-vendedor_${from}_a_${to}.csv`;
+    const slug = selectedSeller
+      ? selectedSeller.name.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').toLowerCase() || 'vendedor'
+      : 'todos';
+    a.download = `leads-por-vendedor_${slug}_${from}_a_${to}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -223,9 +234,17 @@ export default function SellerReportPage() {
           <span className="text-neutral-400 dark:text-neutral-500 text-xs sm:text-sm">até</span>
           <Input type="date" value={to} onChange={e => setTo(e.target.value)}
             className="flex-1 sm:flex-none sm:w-36 bg-neutral-50 dark:bg-white/5 border-neutral-200 dark:border-white/10 text-sm h-9" />
-          <button onClick={exportCsv} disabled={!filtered.length}
+          <select value={selectedSeller ? sellerFilter : ''} onChange={e => { setSellerFilter(e.target.value); setExpanded(e.target.value || null); }}
+            aria-label="Filtrar e exportar por vendedor"
+            className="flex-1 sm:flex-none sm:w-56 h-9 px-2 rounded-md text-sm bg-neutral-50 dark:bg-white/5 border border-neutral-200 dark:border-white/10 text-neutral-900 dark:text-white">
+            <option value="">Todos os vendedores</option>
+            {sellers.map(s => (
+              <option key={s.key} value={s.key}>{s.name} ({s.leads})</option>
+            ))}
+          </select>
+          <button onClick={exportCsv} disabled={!exportSellers.length}
             className="inline-flex items-center gap-2 h-9 px-3 rounded-lg text-sm font-medium bg-red-600 text-white hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
-            <Download className="h-4 w-4" /> Exportar CSV
+            <Download className="h-4 w-4" /> {selectedSeller ? 'Exportar vendedor' : 'Exportar tudo'}
           </button>
         </div>
       </div>
