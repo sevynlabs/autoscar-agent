@@ -30,6 +30,18 @@ function logInbound(fields: {
   }));
 }
 
+/** Text of an Evolution GO (whatsmeow) message, or null when it has none. */
+function extractText(msg: any): string | null {
+  if (!msg) return null;
+  return (
+    msg.conversation ??
+    msg.extendedTextMessage?.text ??
+    msg.message?.conversation ??
+    msg.message?.extendedTextMessage?.text ??
+    null
+  );
+}
+
 function extractPhone(remoteJid: string): string {
   // Handle both @s.whatsapp.net and @lid formats
   return remoteJid.replace(/@s\.whatsapp\.net$/, '').replace(/@lid$/, '');
