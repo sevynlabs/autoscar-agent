@@ -113,6 +113,24 @@ export default function SellerReportPage() {
     onSettled: () => queryClient.invalidateQueries({ queryKey: ['seller-notifications'] }),
   });
 
+  const [bulkMsg, setBulkMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const resendAll = useMutation({
+    mutationFn: () => api.post<{ started: boolean; total: number }>('/admin/seller-notifications/resend-failed', { from, to }),
+    onMutate: () => setBulkMsg(null),
+    onSuccess: (r) => {
+      setBulkMsg(r.total === 0
+        ? { ok: true, text: 'Nenhuma falha pendente neste período.' }
+        : { ok: true, text: `Reenviando ${r.total} envio(s) com falha, um por vez. Atualize em alguns minutos para ver o resultado.` });
+      setTimeout(() => queryClient.invalidateQueries({ queryKey: ['seller-notifications'] }), 15_000);
+    },
+    onError: (err) => {
+      const msg = (err as Error).message;
+      let text = msg;
+      try { text = JSON.parse(msg.slice(msg.indexOf('{'))).error || msg; } catch { /* keep raw */ }
+      setBulkMsg({ ok: false, text });
+    },
+  });
+
   // Failed rows later delivered to the same destination (e.g. via "Reenviar")
   // no longer count as failures and don't show the button again.
   const resolvedIds = useMemo(() => {
@@ -242,6 +260,14 @@ export default function SellerReportPage() {
               <option key={s.key} value={s.key}>{s.name} ({s.leads})</option>
             ))}
           </select>
+          <button
+            onClick={() => {
+              if (window.confirm('Reenviar todos os envios com falha deste período (grupos dos vendedores, telefones e grupo geral)? Confirme antes que o WhatsApp dos grupos (Evolution) está conectado.')) resendAll.mutate();
+            }}
+            disabled={!validRange || resendAll.isPending}
+            className="inline-flex items-center gap-2 h-9 px-3 rounded-lg text-sm font-medium border border-neutral-200 dark:border-white/10 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-white/5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+            <RotateCw className={`h-4 w-4 ${resendAll.isPending ? 'animate-spin' : ''}`} /> Reenviar falhas
+          </button>
           <button onClick={exportCsv} disabled={!exportSellers.length}
             className="inline-flex items-center gap-2 h-9 px-3 rounded-lg text-sm font-medium bg-red-600 text-white hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
             <Download className="h-4 w-4" /> {selectedSeller ? 'Exportar vendedor' : 'Exportar tudo'}
@@ -249,6 +275,9 @@ export default function SellerReportPage() {
         </div>
       </div>
 
+      {bulkMsg && (
+        <p className={`text-sm ${bulkMsg.ok ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>{bulkMsg.text}</p>
+      )}
       {!validRange && (
         <p className="text-sm text-amber-600 dark:text-amber-400">A data inicial precisa ser anterior ou igual à final.</p>
       )}

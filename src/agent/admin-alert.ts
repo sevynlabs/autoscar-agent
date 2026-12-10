@@ -2,6 +2,7 @@
 // Goes to ADMIN_ALERT_PHONE — never to sellers, the sellers group or leads.
 import prisma from '../db/prisma.js';
 import { evolutionClient } from '../whatsapp/evolution.client.js';
+import { getEvolutionSender } from '../whatsapp/evolution-sender.js';
 
 /** Comma-separated admin phones, digits only (e.g. 5511999999999). */
 function adminPhones(): string[] {
@@ -19,10 +20,7 @@ export async function sendAdminAlert(text: string): Promise<boolean> {
     return false;
   }
   try {
-    const instance = await prisma.whatsAppInstance.findFirst({
-      where: { status: 'connected', provider: 'evolution' },
-      orderBy: { createdAt: 'asc' },
-    });
+    const instance = await getEvolutionSender();
     if (!instance) {
       console.log(JSON.stringify({ level: 'warn', msg: '[admin-alert] No connected Evolution instance, alert not sent', text }));
       return false;
