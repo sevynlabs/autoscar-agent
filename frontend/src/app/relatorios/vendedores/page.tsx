@@ -223,6 +223,36 @@ export default function SellerReportPage() {
     URL.revokeObjectURL(url);
   };
 
+  const [unansweredBusy, setUnansweredBusy] = useState(false);
+  const exportUnanswered = async () => {
+    setUnansweredBusy(true);
+    try {
+      const r = await api.get<{ leads: Array<{ name: string | null; phone: string; contactPhone: string | null; vehicleUrl: string | null; stageName: string | null; lastMessage: string; lastAt: string; unanswered: number }> }>(
+        `/admin/unanswered-leads?from=${from}&to=${to}`,
+      );
+      if (!r.leads.length) {
+        setBulkMsg({ ok: true, text: 'Nenhum lead sem resposta neste período.' });
+        return;
+      }
+      const header = ['Última mensagem em', 'Lead', 'Telefone', 'Telefone de contato', 'Veículo', 'Etapa', 'Msgs sem resposta', 'Última mensagem do lead'];
+      const lines = r.leads.map(l => [
+        formatDateTime(l.lastAt), l.name, l.phone, l.contactPhone, l.vehicleUrl, l.stageName, String(l.unanswered), l.lastMessage,
+      ].map(csvCell).join(';'));
+      const blob = new Blob(['﻿' + [header.join(';'), ...lines].join('\n')], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `leads-sem-resposta_${from}_a_${to}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setBulkMsg({ ok: true, text: `${r.leads.length} lead(s) sem resposta exportado(s).` });
+    } catch (err) {
+      setBulkMsg({ ok: false, text: (err as Error).message });
+    } finally {
+      setUnansweredBusy(false);
+    }
+  };
+
   const kpis = [
     { label: 'Leads enviados', value: totals.leads, icon: Send, tone: 'red' },
     { label: 'Vendedores', value: totals.sellers, icon: Store, tone: 'neutral' },
@@ -267,6 +297,11 @@ export default function SellerReportPage() {
             disabled={!validRange || resendAll.isPending}
             className="inline-flex items-center gap-2 h-9 px-3 rounded-lg text-sm font-medium border border-neutral-200 dark:border-white/10 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-white/5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
             <RotateCw className={`h-4 w-4 ${resendAll.isPending ? 'animate-spin' : ''}`} /> Reenviar falhas
+          </button>
+          <button onClick={exportUnanswered} disabled={!validRange || unansweredBusy}
+            title="Leads cuja última mensagem ficou sem resposta (ex.: IA fora do ar) e que não foram enviados aos vendedores"
+            className="inline-flex items-center gap-2 h-9 px-3 rounded-lg text-sm font-medium border border-neutral-200 dark:border-white/10 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-white/5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+            <AlertTriangle className="h-4 w-4" /> {unansweredBusy ? 'Buscando...' : 'Leads sem resposta'}
           </button>
           <button onClick={exportCsv} disabled={!exportSellers.length}
             className="inline-flex items-center gap-2 h-9 px-3 rounded-lg text-sm font-medium bg-red-600 text-white hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">

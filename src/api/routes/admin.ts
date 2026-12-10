@@ -317,6 +317,60 @@ export default async function adminRoutes(fastify: FastifyInstance) {
     },
   );
 
+  // GET /admin/unanswered-leads?from=YYYY-MM-DD&to=YYYY-MM-DD
+  // Leads whose last message is theirs and got no AI reply (e.g. the AI was
+  // down: out of OpenAI credits / invalid key) and were never sent to the
+  // sellers. Only counts leads whose last message is 10+ minutes old, so a
+  // conversation in progress doesn't show up.
+  fastify.get<{ Querystring: { from?: string; to?: string } }>(
+    '/admin/unanswered-leads',
+    async (request, reply) => {
+      const { from, to } = request.query;
+      const isDate = (d?: string) => !!d && /^\d{4}-\d{2}-\d{2}$/.test(d);
+      if (!isDate(from) || !isDate(to)) {
+        return reply.code(400).send({ error: 'from and to are required (YYYY-MM-DD)' });
+      }
+      const rows = await prisma.$queryRaw<Array<{
+        leadId: string;
+        name: string | null;
+        phone: string;
+        contactPhone: string | null;
+        vehicleUrl: string | null;
+        stageName: string | null;
+        lastMessage: string;
+        lastAt: Date;
+        unanswered: number;
+      }>>`
+        WITH last AS (
+          SELECT DISTINCT ON (m."conversationId")
+                 m."conversationId", m.role, m.content, m."createdAt"
+          FROM "Message" m
+          WHERE m.role IN ('lead', 'agent', 'human', 'admin')
+          ORDER BY m."conversationId", m."createdAt" DESC
+        )
+        SELECT l.id AS "leadId", l.name, l.phone, l."contactPhone", l."vehicleUrl",
+               s.name AS "stageName", last.content AS "lastMessage", last."createdAt" AS "lastAt",
+               (SELECT COUNT(*)::int FROM "Message" m2
+                 WHERE m2."conversationId" = c.id AND m2.role = 'lead'
+                   AND m2."createdAt" > COALESCE((SELECT MAX(m3."createdAt") FROM "Message" m3
+                     WHERE m3."conversationId" = c.id AND m3.role IN ('agent', 'human', 'admin')), 'epoch')
+               ) AS unanswered
+        FROM last
+        JOIN "Conversation" c ON c.id = last."conversationId"
+        JOIN "Lead" l ON l.id = c."leadId"
+        LEFT JOIN "Stage" s ON s.id = l."stageId"
+        WHERE last.role = 'lead'
+          AND l."sellerNotifiedAt" IS NULL
+          AND last."createdAt" < NOW() - INTERVAL '10 minutes'
+          AND ((last."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Sao_Paulo') >= ${from}::date
+          AND ((last."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Sao_Paulo') < (${to}::date + 1)
+        ORDER BY last."createdAt" DESC
+        LIMIT 5000
+      `;
+      return { from, to, leads: rows };
+    },
+  );
+
   // POST /admin/seller-notifications/resend-failed { from, to } — retry every
   // failed send in the period in the background (groups, phones, default group).
   fastify.post<{ Body: { from?: string; to?: string } }>(
