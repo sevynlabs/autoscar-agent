@@ -21,6 +21,10 @@ const NOVO_STAGE_NAMES = ['novo', 'new'];
 
 let worker: Worker | null = null;
 
+// Leads already logged as "missing name or phone", so the scan (every minute)
+// doesn't repeat the same line forever. In memory: a restart logs them once more.
+const skipLogged = new Set<string>();
+
 async function scanForSilentLeads() {
   // Include both "Novo" and "Em Qualificacao" — the agent moves leads to the
   // latter on first reply, and we still need to force-qualify them at 5 min.
@@ -132,6 +136,8 @@ export async function forceQualify(lead: LeadWithRelations): Promise<void> {
     (lead.phone && !lead.phone.startsWith('web:'))
   );
   if (!lead.name?.trim() || !hasUsablePhone) {
+    if (skipLogged.has(lead.id)) return;
+    skipLogged.add(lead.id);
     console.log(JSON.stringify({
       level: 'info',
       msg: '[reengagement] skip force-qualify — missing name or phone',
@@ -141,6 +147,7 @@ export async function forceQualify(lead: LeadWithRelations): Promise<void> {
     }));
     return;
   }
+  skipLogged.delete(lead.id);
 
   // 2. Move to Qualificado stage
   let qualifiedStage: { id: string; name: string } | null = null;
