@@ -1,5 +1,6 @@
 import prisma from '../db/prisma.js';
 import { evolutionClient } from '../whatsapp/evolution.client.js';
+import { getEvolutionSender } from '../whatsapp/evolution-sender.js';
 import { getActiveAgent, isVehicleUrl } from '../agent/agent.prompts.js';
 import { getFollowupQueue, getSellerNotificationQueue } from '../queue/queues.js';
 import { CloudApiAdapter } from '../whatsapp/adapters/cloud-api.adapter.js';
@@ -484,10 +485,7 @@ async function deliverToDestination(
   }
 
   const instanceToUse = isGroup
-    ? await prisma.whatsAppInstance.findFirst({
-        where: { status: 'connected', provider: 'evolution' },
-        orderBy: { createdAt: 'asc' },
-      })
+    ? await getEvolutionSender()
     : c.phoneInstance;
   if (!instanceToUse) {
     throw new Error(isGroup ? 'No Evolution API instance for groups' : 'No WhatsApp instance');
