@@ -819,6 +819,8 @@ export async function notifySellersGroupForLead(
   return { sent: true };
 }
 
+const RESENDABLE_TYPES = ['seller_group', 'seller_phone', 'default_group'];
+
 /**
  * Retry one failed seller notification (from the per-seller report) to the
  * SAME destination that failed. Unlike notifySellersGroupForLead it does not
@@ -832,7 +834,7 @@ export async function resendSellerNotification(
   const log = await prisma.sellerNotificationLog.findUnique({ where: { id: logId } });
   if (!log) return { sent: false, error: 'Envio não encontrado', status: 404 };
   if (log.status !== 'failed') return { sent: false, error: 'Só envios com falha podem ser reenviados', status: 400 };
-  if (log.destinationType !== 'seller_group' && log.destinationType !== 'seller_phone') {
+  if (!RESENDABLE_TYPES.includes(log.destinationType)) {
     return { sent: false, error: 'Destino não é de vendedor', status: 400 };
   }
   if (!log.leadId) return { sent: false, error: 'Envio sem lead associado', status: 400 };
@@ -893,4 +895,75 @@ export async function resendSellerNotification(
     console.log(JSON.stringify({ level: 'error', msg: '[seller-notify] resend failed', leadId: lead.id, logId, error }));
     return { sent: false, error, status: 502 };
   }
+}
+
+let bulkResendRunning = false;
+
+/**
+ * Retry every failed send (seller groups, seller phones and the default
+ * group) created in the period, oldest first, one at a time. Runs in the
+ * background: returns how many destinations will be retried. Skips pairs
+ * (lead, destination) that were delivered later. Stops early when the
+ * WhatsApp sender keeps failing (e.g. Evolution disconnected) so it doesn't
+ * burn through the whole list with timeouts.
+ */
+export async function resendFailedInPeriod(
+  from: string,
+  to: string,
+): Promise<{ started: boolean; total: number; error?: string }> {
+  if (bulkResendRunning) return { started: false, total: 0, error: 'Já existe um reenvio em andamento' };
+
+  const rows = await prisma.$queryRaw<Array<{ id: string; leadId: string; destination: string }>>`
+    SELECT id, "leadId", destination
+    FROM "SellerNotificationLog" f
+    WHERE f.status = 'failed'
+      AND f."leadId" IS NOT NULL
+      AND f."destinationType" IN ('seller_group', 'seller_phone', 'default_group')
+      AND ((f."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Sao_Paulo') >= ${from}::date
+      AND ((f."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Sao_Paulo') < (${to}::date + 1)
+      AND NOT EXISTS (
+        SELECT 1 FROM "SellerNotificationLog" s
+        WHERE s."leadId" = f."leadId" AND s.destination = f.destination
+          AND s.status = 'sent' AND s."createdAt" > f."createdAt"
+      )
+    ORDER BY f."createdAt" DESC
+  `;
+
+  // Latest failure per (lead, destination), then oldest lead first.
+  const seen = new Set<string>();
+  const targets = rows.filter(r => {
+    const k = `${r.leadId}|${r.destination}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  }).reverse();
+
+  if (targets.length === 0) return { started: false, total: 0 };
+
+  bulkResendRunning = true;
+  void (async () => {
+    let sent = 0;
+    let failed = 0;
+    let failStreak = 0;
+    try {
+      for (const t of targets) {
+        const r = await resendSellerNotification(t.id);
+        if (r.sent) { sent++; failStreak = 0; }
+        else if (r.status === 409) { /* already delivered meanwhile */ }
+        else { failed++; failStreak++; }
+        if (failStreak >= 3) {
+          console.log(JSON.stringify({ level: 'error', msg: '[seller-notify] bulk resend stopped after 3 failures in a row', sent, failed, total: targets.length }));
+          return;
+        }
+        await new Promise(res => setTimeout(res, 1500)); // pace sends to WhatsApp
+      }
+      console.log(JSON.stringify({ level: 'info', msg: '[seller-notify] bulk resend done', sent, failed, total: targets.length }));
+    } catch (err) {
+      console.log(JSON.stringify({ level: 'error', msg: '[seller-notify] bulk resend crashed', error: err instanceof Error ? err.message : String(err) }));
+    } finally {
+      bulkResendRunning = false;
+    }
+  })();
+
+  return { started: true, total: targets.length };
 }

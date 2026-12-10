@@ -1,6 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import prisma from '../../db/prisma.js';
-import { resendSellerNotification } from '../../crm/seller-notification.service.js';
+import { resendSellerNotification, resendFailedInPeriod } from '../../crm/seller-notification.service.js';
 
 /**
  * Normalize phone to digits only with Brazil country code
@@ -314,6 +314,22 @@ export default async function adminRoutes(fastify: FastifyInstance) {
         truncated: rows.length > LIMIT,
         notifications: rows.slice(0, LIMIT),
       };
+    },
+  );
+
+  // POST /admin/seller-notifications/resend-failed { from, to } — retry every
+  // failed send in the period in the background (groups, phones, default group).
+  fastify.post<{ Body: { from?: string; to?: string } }>(
+    '/admin/seller-notifications/resend-failed',
+    async (request, reply) => {
+      const { from, to } = request.body ?? {};
+      const isDate = (d?: string) => !!d && /^\d{4}-\d{2}-\d{2}$/.test(d);
+      if (!isDate(from) || !isDate(to)) {
+        return reply.code(400).send({ error: 'from and to are required (YYYY-MM-DD)' });
+      }
+      const result = await resendFailedInPeriod(from!, to!);
+      if (result.error) return reply.code(409).send({ error: result.error });
+      return result;
     },
   );
 
