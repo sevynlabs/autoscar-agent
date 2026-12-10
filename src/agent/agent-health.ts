@@ -70,7 +70,13 @@ export function classifyAgentError(err: unknown): { kind: AgentFailureKind; mess
   const code = e?.code ?? e?.error?.code;
   const text = String(e?.message ?? err).toLowerCase();
 
-  if (code === 'insufficient_quota' || text.includes('insufficient_quota') || text.includes('exceeded your current quota')) {
+  if (
+    code === 'insufficient_quota' ||
+    text.includes('insufficient_quota') ||
+    text.includes('exceeded your current quota') ||
+    text.includes('no credits remaining') ||
+    text.includes('add credits to continue')
+  ) {
     return { kind: 'no_credits', message: 'A IA parou de responder: sem créditos na OpenAI. Adicione créditos em platform.openai.com.' };
   }
   if (status === 401 || code === 'invalid_api_key' || text.includes('openai_api_key must be set')) {
