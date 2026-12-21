@@ -322,8 +322,11 @@ export const evolutionClient = {
         const { data } = await client.post('/user/check', { number: [phone] }, { timeout: 30000 });
         const u = (data?.data?.Users ?? [])[0];
         if (!u?.IsInWhatsapp) continue;
+        // Contas novas só aceitam participante pelo LID (xxx@lid); pelo número
+        // o WhatsApp não responde ao /group/create ("info query timed out").
+        const lid = typeof u.JID === 'string' && u.JID.endsWith('@lid') ? u.JID : '';
         const digits = String(u.Query ?? '').replace(/@.*/, '').replace(/\D/g, '');
-        out.push(digits || phone);
+        out.push(lid || digits || phone);
       } catch {
         out.push(phone);
       }
@@ -392,7 +395,14 @@ export const evolutionClient = {
   async promoteToAdmin(instanceName: string, groupJid: string, phones: string[]): Promise<void> {
     if (phones.length === 0) return;
     const client = await forInstance(instanceName);
-    await client.post('/group/participant', { groupJid, participants: phones, action: 'promote' });
+    // A validação de JID da Evolution GO recusa "participants" em lista quando
+    // o corpo é application/json ("participants is required and cannot be
+    // empty"); com text/plain ela é pulada e o handler lê o JSON normalmente.
+    await client.post(
+      '/group/participant',
+      JSON.stringify({ groupJid, participants: phones, action: 'promote' }),
+      { headers: { 'Content-Type': 'text/plain' } },
+    );
   },
 
   /** Image with caption. Returns the message id. */
