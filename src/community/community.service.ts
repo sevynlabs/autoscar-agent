@@ -94,10 +94,14 @@ export async function createNextGroup(): Promise<CommunityGroup> {
   const last = await prisma.communityGroup.findFirst({ orderBy: { number: 'desc' } });
   const number = (last?.number ?? 0) + 1;
   const name = groupName(cfg, number);
-  const admins = cfg.adminPhones.map((p) => p.replace(/\D/g, '')).filter((p) => p.length >= 10);
+  const typed = cfg.adminPhones.map((p) => p.replace(/\D/g, '')).filter((p) => p.length >= 10);
+  const admins = await evolutionClient.resolveWhatsAppNumbers(instance, typed);
 
-  const jid = await evolutionClient.createGroup(instance, name, admins);
-  log('grupo criado', { number, jid });
+  // Se uma tentativa anterior estourou o tempo mas o WhatsApp criou o grupo,
+  // adota esse grupo em vez de criar um duplicado.
+  const existing = (await evolutionClient.fetchGroups(instance)).find((g) => g.subject === name && g.id);
+  const jid = existing?.id ?? (await evolutionClient.createGroup(instance, name, admins));
+  log(existing ? 'grupo existente adotado' : 'grupo criado', { number, jid, admins });
 
   // Ajustes: cada um é independente, uma falha não derruba a criação.
   const steps: [string, () => Promise<unknown>][] = [

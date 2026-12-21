@@ -307,10 +307,34 @@ export const evolutionClient = {
 
   // ---- Grupos de ofertas (comunidade) ----
 
+  /**
+   * Phones in the form WhatsApp registered them. Brazilian mobiles are often
+   * registered without the extra 9 (5534996964000 -> 553496964000); sending
+   * the wrong form to /group/create makes Evolution GO hang. Numbers that are
+   * not on WhatsApp are dropped.
+   */
+  async resolveWhatsAppNumbers(instanceName: string, phones: string[]): Promise<string[]> {
+    if (phones.length === 0) return [];
+    const client = await forInstance(instanceName);
+    const out: string[] = [];
+    for (const phone of phones) {
+      try {
+        const { data } = await client.post('/user/check', { number: [phone] }, { timeout: 30000 });
+        const u = (data?.data?.Users ?? [])[0];
+        if (!u?.IsInWhatsapp) continue;
+        const digits = String(u.Query ?? '').replace(/@.*/, '').replace(/\D/g, '');
+        out.push(digits || phone);
+      } catch {
+        out.push(phone);
+      }
+    }
+    return [...new Set(out)];
+  },
+
   /** Create a group; participants are digits-only phones. Returns the group JID. */
   async createGroup(instanceName: string, name: string, participants: string[]): Promise<string> {
     const client = await forInstance(instanceName);
-    const { data } = await client.post('/group/create', { groupName: name, participants });
+    const { data } = await client.post('/group/create', { groupName: name, participants }, { timeout: 90000 });
     const d = data?.data ?? {};
     const jid = typeof d.jid === 'string' ? d.jid : jidToString(d.jid ?? d.JID);
     if (!jid) throw new Error('Evolution GO did not return the new group JID');
