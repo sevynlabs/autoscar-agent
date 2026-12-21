@@ -4,6 +4,7 @@
 import { Worker, type Job } from 'bullmq';
 import { getCommunityQueue } from '../queues.js';
 import {
+  activeGroup,
   checkCapacity,
   getConfig,
   runCatalogSync,
@@ -57,8 +58,9 @@ async function tick() {
   if (!cfg.enabled) return;
   const now = nowInBrasilia();
 
-  // Lotação a cada 30 minutos (cria o #01 e os próximos quando precisa).
-  if (now.minutes % 30 === 0) {
+  // Lotação a cada 30 minutos; sem grupo ativo, tenta a cada minuto (um tick
+  // atrasado por um job longo não pode adiar a criação em meia hora).
+  if (now.minutes % 30 === 0 || !(await activeGroup())) {
     await checkCapacity().catch((err) =>
       console.log(JSON.stringify({ level: 'warn', msg: '[community] checagem de lotação falhou', error: (err as Error).message })),
     );

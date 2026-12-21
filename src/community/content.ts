@@ -246,7 +246,7 @@ async function launchPost(model: string, prompt: string, recentTitles: Set<strin
   const post = ai.split(/POST:\s*/)[1]?.trim();
   const item = news[n - 1];
   if (!item || !post) return null;
-  return { kind: 'launch', text: `${post}\n\n📰 Fonte: ${item.source}\n${item.link}`, articleUrl: item.title };
+  return { kind: 'launch', text: item.source ? `${post}\n\n📰 Fonte: ${item.source}` : post, articleUrl: item.title };
 }
 
 async function aiPiece(kind: 'curiosity' | 'tip', model: string, prompt: string, recent: string[]): Promise<ContentPiece | null> {
