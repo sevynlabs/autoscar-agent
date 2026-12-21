@@ -304,15 +304,12 @@ async function buildOffers(type: 'new_offers' | 'deals', cfg: CommunityConfig): 
   if (ads.length === 0) return null;
 
   const list = ads.map(toAdLike);
-  // Cada oferta é só o link curto do anúncio; o cartão de prévia mostra a
-  // foto, o nome e o preço do carro.
-  const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 });
-  const messages: Message[] = list.map((ad) => {
-    const url = `https://www.autoscar.com.br/carros/${ad.id}`;
-    const description = [ad.year, ad.price ? brl(ad.price) : ''].filter(Boolean).join(' · ');
-    return { kind: 'link', text: url, url, title: ad.title, description, imageUrl: ad.photo ?? '' };
-  });
-  const intro = list.map((ad) => `https://www.autoscar.com.br/carros/${ad.id}`).join('\n');
+  const intro = await offerIntro(type, list, cfg.aiModel, cfg.aiPrompt);
+  const messages: Message[] = [{ kind: 'text', text: intro }];
+  for (const ad of list) {
+    const caption = adCaption(ad, cfg.ctaPhone);
+    messages.push(ad.photo ? { kind: 'image', url: ad.photo, caption } : { kind: 'text', text: caption });
+  }
   return {
     messages,
     title: type === 'new_offers' ? 'Novidades do portal' : 'Oportunidades do dia',
