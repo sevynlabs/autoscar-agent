@@ -15,6 +15,7 @@ import {
   pickBlogArticle,
   blogPostText,
   pollOptions,
+  isRealCarPhoto,
   type AdLike,
 } from './content.js';
 
@@ -223,12 +224,9 @@ async function sendOne(instance: string, jid: string, m: Message): Promise<strin
     case 'text':
       return (await evolutionClient.sendText(instance, jid, m.text)).key.id;
     case 'image':
-      try {
-        return await evolutionClient.sendImage(instance, jid, m.url, m.caption);
-      } catch {
-        // Foto fora do ar não pode derrubar a oferta: manda só o texto.
-        return (await evolutionClient.sendText(instance, jid, m.caption)).key.id;
-      }
+      // Regra: oferta só vai com foto. Se a foto falhar, a oferta é
+      // descartada (conta como falha), nunca enviada só com o texto.
+      return evolutionClient.sendImage(instance, jid, m.url, m.caption);
     case 'link':
       try {
         return await evolutionClient.sendLink(instance, jid, m);
@@ -293,12 +291,42 @@ interface Built {
   adIds?: number[];
 }
 
+/** Só anúncios cuja foto existe, abre e mostra o carro de verdade; no máximo `limit`. */
+async function withWorkingPhoto<T extends { photo: string | null }>(ads: T[], limit: number): Promise<T[]> {
+  const out: T[] = [];
+  for (const ad of ads) {
+    if (out.length >= limit) break;
+    if (!ad.photo) continue;
+    try {
+      const res = await fetch(ad.photo, { method: 'HEAD', signal: AbortSignal.timeout(10_000) });
+      // O S3 do portal responde "Content-Type: jpeg" (sem "image/"): basta
+      // não ser página de erro.
+      const type = (res.headers.get('content-type') ?? '').toLowerCase();
+      const size = Number(res.headers.get('content-length') ?? '1');
+      if (!res.ok || size <= 0 || /text|html|xml|json/.test(type)) continue;
+      // Imagem ilustrativa (carro coberto, logo, "sem foto"): descarta.
+      if (!(await isRealCarPhoto(ad.photo))) {
+        log('oferta descartada: foto ilustrativa', { photo: ad.photo });
+        continue;
+      }
+      out.push(ad);
+    } catch {
+      // foto fora do ar: descarta
+    }
+  }
+  return out;
+}
+
 async function buildOffers(type: 'new_offers' | 'deals', cfg: CommunityConfig): Promise<Built | null> {
   const n = Math.max(1, Math.min(cfg.carsPerPost, 6));
-  let ads = type === 'new_offers' ? await findNewAds(n) : await findDeals(n);
+  // Busca candidatos a mais e descarta os que estão sem foto ou com a foto
+  // fora do ar: regra do grupo, oferta só com foto.
+  const pick = async (t: 'new_offers' | 'deals') =>
+    withWorkingPhoto(t === 'new_offers' ? await findNewAds(n * 3) : await findDeals(n * 3), n);
+  let ads = await pick(type);
   if (type === 'new_offers' && ads.length === 0) {
     // Dia sem anúncio novo: vira post de oportunidades.
-    ads = await findDeals(n);
+    ads = await pick('deals');
     type = 'deals';
   }
   if (ads.length === 0) return null;
@@ -308,7 +336,7 @@ async function buildOffers(type: 'new_offers' | 'deals', cfg: CommunityConfig): 
   const messages: Message[] = [{ kind: 'text', text: intro }];
   for (const ad of list) {
     const caption = adCaption(ad, cfg.ctaPhone);
-    messages.push(ad.photo ? { kind: 'image', url: ad.photo, caption } : { kind: 'text', text: caption });
+    messages.push({ kind: 'image', url: ad.photo as string, caption });
   }
   return {
     messages,

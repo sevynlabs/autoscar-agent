@@ -37,6 +37,46 @@ async function ask(model: string, system: string, user: string, maxTokens = 400)
   }
 }
 
+/**
+ * Regra do grupo: a foto precisa mostrar o carro de verdade. Alguns anúncios
+ * usam imagem ilustrativa (carro coberto com pano, logo, desenho, "sem
+ * foto"): esses são descartados. A IA olha a foto e responde REAL ou NAO.
+ * Se a IA estiver fora do ar, aceita a foto para não parar os posts.
+ */
+const photoVerdicts = new Map<string, boolean>();
+export async function isRealCarPhoto(url: string): Promise<boolean> {
+  const cached = photoVerdicts.get(url);
+  if (cached !== undefined) return cached;
+  const c = client();
+  if (!c) return true;
+  try {
+    const res = await c.chat.completions.create({
+      model: 'gpt-4o-mini',
+      temperature: 0,
+      max_tokens: 5,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: 'Esta é a foto principal de um anúncio de carro usado. Responda só REAL se ela mostra o próprio carro à venda, visível (carroceria aparecendo). Responda só NAO se for imagem ilustrativa ou genérica: carro coberto com capa ou pano, silhueta, desenho, logotipo, banner, texto, "sem foto", foto de catálogo/estúdio de montadora, ou se o carro não aparece.',
+            },
+            { type: 'image_url', image_url: { url, detail: 'low' } },
+          ],
+        },
+      ],
+    });
+    const answer = (res.choices[0]?.message?.content ?? '').trim().toUpperCase();
+    const ok = !answer.startsWith('NAO') && !answer.startsWith('NÃO');
+    photoVerdicts.set(url, ok);
+    return ok;
+  } catch (err) {
+    console.log(JSON.stringify({ level: 'warn', msg: '[community] checagem da foto falhou', error: (err as Error).message }));
+    return true;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Ofertas
 // ---------------------------------------------------------------------------
