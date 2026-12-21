@@ -1,0 +1,341 @@
+// Conteúdo dos grupos: textos das ofertas, artigos do blog, notícias de
+// lançamentos e textos do agente de IA. Tudo tem plano B sem IA, para os
+// grupos não pararem quando a OpenAI falhar (ex.: créditos esgotados).
+import OpenAI from 'openai';
+import prisma from '../db/prisma.js';
+
+let openai: OpenAI | null = null;
+function client(): OpenAI | null {
+  if (!process.env.OPENAI_API_KEY) return null;
+  if (!openai) openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+  return openai;
+}
+
+export const DEFAULT_AI_PROMPT = `Você é o agente dos grupos de ofertas da AutosCar (autoscar.com.br), o portal de carros seminovos e novos do Triângulo Mineiro e região.
+Escreva para WhatsApp em português do Brasil: tom próximo, animado e confiável, frases curtas, no máximo 3 emojis, negrito com *asteriscos*.
+Nunca invente preços, datas, números ou especificações que não estejam nos dados recebidos. Se não souber, não afirme.
+Nada de política, religião ou polêmica. Nada de prometer financiamento aprovado.`;
+
+async function ask(model: string, system: string, user: string, maxTokens = 400): Promise<string | null> {
+  const c = client();
+  if (!c) return null;
+  try {
+    const res = await c.chat.completions.create({
+      model,
+      temperature: 0.8,
+      max_tokens: maxTokens,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+    });
+    const text = res.choices[0]?.message?.content?.trim();
+    return text || null;
+  } catch (err) {
+    console.log(JSON.stringify({ level: 'warn', msg: '[community] OpenAI falhou', error: (err as Error).message }));
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Ofertas
+// ---------------------------------------------------------------------------
+
+export interface AdLike {
+  id: number;
+  title: string;
+  year: string | null;
+  km: number | null;
+  price: number;
+  previousPrice: number | null;
+  city: string | null;
+  state: string | null;
+  url: string;
+  photo: string | null;
+}
+
+export function brl(n: number): string {
+  return `R$ ${n.toLocaleString('pt-BR')}`;
+}
+
+export function waLink(phone: string, text: string): string {
+  return `https://wa.me/${phone.replace(/\D/g, '')}?text=${encodeURIComponent(text)}`;
+}
+
+export function adCaption(ad: AdLike, ctaPhone: string): string {
+  const lines = [`🚗 *${ad.title}*`];
+  const specs = [ad.year, ad.km != null && ad.km > 0 ? `${ad.km.toLocaleString('pt-BR')} km` : ad.km === 0 ? '0 km' : null]
+    .filter(Boolean)
+    .join(' · ');
+  if (specs) lines.push(`📅 ${specs}`);
+  if (ad.city) lines.push(`📍 ${ad.city}${ad.state ? `/${ad.state}` : ''}`);
+  if (ad.previousPrice && ad.previousPrice > ad.price) {
+    lines.push(`💰 *${brl(ad.price)}*  ~${brl(ad.previousPrice)}~  📉 baixou ${brl(ad.previousPrice - ad.price)}`);
+  } else {
+    lines.push(`💰 *${brl(ad.price)}*`);
+  }
+  lines.push('', `🔗 Ver fotos e detalhes: ${ad.url}`);
+  if (ctaPhone) {
+    lines.push(`💬 Quero esse carro: ${waLink(ctaPhone, `Olá! Tenho interesse neste carro que vi no grupo de ofertas: ${ad.url}`)}`);
+  }
+  return lines.join('\n');
+}
+
+const OFFER_INTROS: Record<'new_offers' | 'deals', string[]> = {
+  new_offers: [
+    '🔥 *Acabaram de chegar no portal!* Confira as novidades de hoje na AutosCar 👇',
+    '🆕 *Novidades fresquinhas!* Separei os carros que entraram agora no portal 👇',
+    '🚘 *Chegou carro novo no pedaço!* Olha só o que entrou hoje na AutosCar 👇',
+  ],
+  deals: [
+    '💸 *Oportunidades do dia!* Carros com preço lá embaixo no portal AutosCar 👇',
+    '📉 *Baixou o preço!* Separei as melhores oportunidades de hoje 👇',
+    '🏷️ *Achados do dia:* os carros mais em conta do portal agora 👇',
+  ],
+};
+
+export async function offerIntro(type: 'new_offers' | 'deals', ads: AdLike[], model: string, prompt: string): Promise<string> {
+  const list = ads.map((a) => `${a.title} ${a.year ?? ''} por ${brl(a.price)}${a.previousPrice ? ` (antes ${brl(a.previousPrice)})` : ''}`).join('; ');
+  const ai = await ask(
+    model,
+    prompt || DEFAULT_AI_PROMPT,
+    `Escreva UMA chamada curta (até 2 linhas) para abrir um post de ${type === 'new_offers' ? 'carros que acabaram de ser anunciados' : 'carros com os melhores preços / que baixaram de preço'} no grupo. Carros: ${list}. Termine com 👇. Não liste os carros, eles vêm em seguida.`,
+    120,
+  );
+  if (ai) return ai;
+  const pool = OFFER_INTROS[type];
+  return pool[new Date().getDate() % pool.length];
+}
+
+// ---------------------------------------------------------------------------
+// Blog da AutosCar
+// ---------------------------------------------------------------------------
+
+export interface Article {
+  url: string;
+  title: string;
+  description: string;
+  image: string;
+}
+
+function metaContent(html: string, prop: string): string {
+  const re = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]*content=["']([^"']*)["']`, 'i');
+  const re2 = new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${prop}["']`, 'i');
+  const m = html.match(re) ?? html.match(re2);
+  return m ? decodeEntities(m[1]) : '';
+}
+
+function decodeEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&hellip;/g, '…')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&#8217;|&rsquo;/g, '’')
+    .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)))
+    .trim();
+}
+
+export async function fetchArticle(url: string): Promise<Article | null> {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const title = metaContent(html, 'og:title').replace(/\s*\|\s*Blog AUTOSCAR\s*$/i, '');
+    if (!title) return null;
+    return {
+      url,
+      title,
+      description: metaContent(html, 'og:description') || metaContent(html, 'description'),
+      image: metaContent(html, 'og:image'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Artigo mais novo do blog ainda não compartilhado (ou não compartilhado há 90 dias). */
+export async function pickBlogArticle(): Promise<Article | null> {
+  let urls: { loc: string; lastmod: string }[] = [];
+  try {
+    const res = await fetch('https://blog.autoscar.com.br/sitemap.xml', { signal: AbortSignal.timeout(15_000) });
+    const xml = await res.text();
+    urls = [...xml.matchAll(/<url>\s*<loc>([^<]+)<\/loc>\s*(?:<lastmod>([^<]+)<\/lastmod>)?/g)]
+      .map((m) => ({ loc: m[1].trim(), lastmod: m[2] ?? '' }))
+      .filter((u) => /blog\.autoscar\.com\.br\/[^/]+$/.test(u.loc) && !/\/categor/i.test(u.loc))
+      .sort((a, b) => b.lastmod.localeCompare(a.lastmod));
+  } catch {
+    return null;
+  }
+
+  const recent = await prisma.communityPost.findMany({
+    where: { type: { in: ['blog', 'content'] }, createdAt: { gte: new Date(Date.now() - 90 * 86400_000) } },
+    select: { payload: true },
+  });
+  const shared = new Set(recent.map((p) => (p.payload as any)?.articleUrl).filter(Boolean));
+
+  for (const u of urls) {
+    if (shared.has(u.loc)) continue;
+    const art = await fetchArticle(u.loc);
+    if (art) return art;
+  }
+  return null;
+}
+
+export async function blogPostText(art: Article, model: string, prompt: string): Promise<string> {
+  const ai = await ask(
+    model,
+    prompt || DEFAULT_AI_PROMPT,
+    `Escreva um post curto (até 4 linhas) convidando o grupo a ler este artigo do blog da AutosCar. Título: "${art.title}". Resumo: "${art.description}". Desperte curiosidade, sem entregar tudo. Não coloque o link (ele vai junto).`,
+    220,
+  );
+  return `${ai ?? `📰 *Novo no blog da AutosCar:* ${art.title}\n\n${art.description}`}\n\n👉 ${art.url}`;
+}
+
+// ---------------------------------------------------------------------------
+// Lançamentos (notícias reais do Google Notícias) e curiosidades
+// ---------------------------------------------------------------------------
+
+interface NewsItem {
+  title: string;
+  link: string;
+  source: string;
+}
+
+export async function fetchLaunchNews(): Promise<NewsItem[]> {
+  const q = encodeURIComponent('lançamento carro OR SUV OR picape OR hatch OR sedã Brasil when:7d -F1 -Fórmula');
+  try {
+    const res = await fetch(`https://news.google.com/rss/search?q=${q}&hl=pt-BR&gl=BR&ceid=BR:pt-419`, {
+      signal: AbortSignal.timeout(15_000),
+    });
+    const xml = await res.text();
+    return [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 15).map((m) => {
+      const raw = decodeEntities(m[1].match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? '');
+      const link = m[1].match(/<link>([\s\S]*?)<\/link>/)?.[1] ?? '';
+      const source = decodeEntities(m[1].match(/<source[^>]*>([\s\S]*?)<\/source>/)?.[1] ?? '');
+      return { title: raw.replace(/\s+-\s+[^-]+$/, ''), link, source };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export interface ContentPiece {
+  kind: 'launch' | 'curiosity' | 'tip' | 'blog';
+  text: string;
+  imageUrl?: string;
+  articleUrl?: string;
+  link?: { url: string; title: string; description: string; imageUrl: string };
+}
+
+async function launchPost(model: string, prompt: string, recentTitles: Set<string>): Promise<ContentPiece | null> {
+  const news = (await fetchLaunchNews()).filter((n) => !recentTitles.has(n.title));
+  if (news.length === 0) return null;
+  const list = news.map((n, i) => `${i + 1}. ${n.title} (${n.source})`).join('\n');
+  const ai = await ask(
+    model,
+    prompt || DEFAULT_AI_PROMPT,
+    `Notícias reais desta semana:\n${list}\n\nEscolha a notícia mais interessante sobre lançamento de CARRO de passeio, SUV ou picape vendido no Brasil (ignore automobilismo, motos e caminhões). Responda exatamente neste formato:\nN: <número da notícia>\nPOST: <post de até 5 linhas para o grupo, começando com 🚀 *Lançamento*, usando só as informações do título; termine com uma pergunta para o grupo>\nSe nenhuma servir, responda só: NENHUMA`,
+    350,
+  );
+  if (!ai || /NENHUMA/i.test(ai)) return null;
+  const n = Number(ai.match(/N:\s*(\d+)/)?.[1]);
+  const post = ai.split(/POST:\s*/)[1]?.trim();
+  const item = news[n - 1];
+  if (!item || !post) return null;
+  return { kind: 'launch', text: `${post}\n\n📰 Fonte: ${item.source}\n${item.link}`, articleUrl: item.title };
+}
+
+async function aiPiece(kind: 'curiosity' | 'tip', model: string, prompt: string, recent: string[]): Promise<ContentPiece | null> {
+  const avoid = recent.length ? `\nNão repita estes temas recentes: ${recent.slice(0, 15).join(' | ')}` : '';
+  const ask_ =
+    kind === 'curiosity'
+      ? `Escreva uma CURIOSIDADE sobre carros (história, tecnologia, recordes, cultura automotiva, manutenção) que seja verdadeira e bem conhecida. Formato: primeira linha "🤓 *Você sabia?*", depois até 4 linhas, termine com uma pergunta para o grupo responder.${avoid}\nNa última linha escreva TEMA: <tema em até 6 palavras>`
+      : `Escreva uma DICA prática para quem vai comprar ou vender carro seminovo (vistoria, documentação, test drive, financiamento, revisão, negociação). Formato: primeira linha "💡 *Dica AutosCar*", depois até 5 linhas objetivas.${avoid}\nNa última linha escreva TEMA: <tema em até 6 palavras>`;
+  const ai = await ask(model, prompt || DEFAULT_AI_PROMPT, ask_, 350);
+  if (!ai) return null;
+  const topic = ai.match(/TEMA:\s*(.+)$/m)?.[1]?.trim() ?? '';
+  const text = ai.replace(/\n?TEMA:.*$/m, '').trim();
+  return { kind, text: `${text}\n\n🔎 Ache seu próximo carro: https://www.autoscar.com.br`, articleUrl: topic };
+}
+
+const FALLBACK_TIPS = [
+  '💡 *Dica AutosCar*\nAntes de fechar negócio, peça o laudo cautelar e confira se o chassi e o motor batem com o documento. Isso evita dor de cabeça com sinistro e leilão.',
+  '💡 *Dica AutosCar*\nNo test drive, rode com o rádio desligado: barulhos na suspensão, no câmbio e no motor aparecem na hora.',
+  '💡 *Dica AutosCar*\nConsulte débitos de IPVA, multas e restrições pelo site do Detran antes de pagar qualquer sinal.',
+  '💡 *Dica AutosCar*\nCompare o preço com a tabela FIPE e com anúncios parecidos no portal: é o melhor argumento numa negociação.',
+];
+
+/**
+ * Conteúdo do dia, em rodízio: lançamento → curiosidade → blog → dica.
+ * Se um tipo não tiver material, tenta o próximo; a dica fixa é o último recurso.
+ */
+export async function dailyContent(model: string, prompt: string): Promise<ContentPiece> {
+  const recentPosts = await prisma.communityPost.findMany({
+    where: { type: { in: ['content', 'blog'] }, createdAt: { gte: new Date(Date.now() - 60 * 86400_000) } },
+    select: { payload: true },
+    orderBy: { createdAt: 'desc' },
+  });
+  const recentKeys = recentPosts.map((p) => (p.payload as any)?.articleUrl).filter(Boolean) as string[];
+  const recentSet = new Set(recentKeys);
+
+  const order: ContentPiece['kind'][] = ['launch', 'curiosity', 'blog', 'tip'];
+  const dayIndex = Math.floor(Date.now() / 86400_000);
+  const start = dayIndex % order.length;
+
+  for (let i = 0; i < order.length; i++) {
+    const kind = order[(start + i) % order.length];
+    let piece: ContentPiece | null = null;
+    if (kind === 'launch') piece = await launchPost(model, prompt, recentSet);
+    else if (kind === 'curiosity' || kind === 'tip') piece = await aiPiece(kind, model, prompt, recentKeys);
+    else {
+      const art = await pickBlogArticle();
+      if (art) {
+        piece = {
+          kind: 'blog',
+          text: await blogPostText(art, model, prompt),
+          articleUrl: art.url,
+          link: { url: art.url, title: art.title, description: art.description, imageUrl: art.image },
+        };
+      }
+    }
+    if (piece) return piece;
+  }
+  return { kind: 'tip', text: FALLBACK_TIPS[dayIndex % FALLBACK_TIPS.length] };
+}
+
+// ---------------------------------------------------------------------------
+// Enquete semanal
+// ---------------------------------------------------------------------------
+
+export async function pollOptions(candidates: string[], recentOptions: string[], model: string): Promise<string[]> {
+  const recent = new Set(recentOptions.map((o) => o.toLowerCase()));
+  const fresh = candidates.filter((c) => !recent.has(c.toLowerCase()));
+
+  const ai = await ask(
+    model,
+    DEFAULT_AI_PROMPT,
+    `Monte 5 opções para a enquete semanal "Qual carro você mais gostaria de ver aqui?". Misture categorias (hatch, sedã, SUV, picape) e faixas de preço. Use nomes curtos "Marca Modelo" (máximo 25 caracteres cada).
+Prefira modelos desta lista (os mais anunciados no portal): ${fresh.slice(0, 30).join(', ') || '(lista vazia)'}.
+NÃO use estes, que já apareceram nas últimas semanas: ${recentOptions.join(', ') || '(nenhum)'}.
+Responda só com as 5 opções, uma por linha, sem numeração.`,
+    120,
+  );
+  let options = (ai ?? '')
+    .split('\n')
+    .map((l) => l.replace(/^[\s\-*\d.)]+/, '').trim())
+    .filter((l) => l.length > 1 && l.length <= 40 && !recent.has(l.toLowerCase()));
+  options = [...new Set(options)].slice(0, 5);
+
+  if (options.length < 5) {
+    const pool = [...fresh].sort(() => Math.random() - 0.5);
+    for (const c of pool) {
+      if (options.length >= 5) break;
+      if (!options.some((o) => o.toLowerCase() === c.toLowerCase())) options.push(c);
+    }
+  }
+  return options.slice(0, 5);
+}

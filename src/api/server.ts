@@ -25,6 +25,7 @@ import reengagementRoutes from './routes/reengagement.js';
 import adminRoutes from './routes/admin.js';
 import webchatRoutes from './routes/webchat.js';
 import systemRoutes from './routes/system.js';
+import communityRoutes from './routes/community.js';
 
 export async function buildServer() {
   const fastify = Fastify({
@@ -111,6 +112,9 @@ export async function buildServer() {
 
   // System status for the panel (AI health alert)
   await fastify.register(systemRoutes);
+
+  // Grupos de ofertas (agente dos grupos + painel)
+  await fastify.register(communityRoutes);
 
   // External API (API key auth, separate from JWT)
   await fastify.register(externalApiRoutes);
