@@ -87,8 +87,11 @@ export async function syncCatalog(): Promise<SyncResult> {
       const id = Number(v.id);
       const price = Math.round(Number(v.price) || 0);
       if (!id || price <= 0) continue;
-      result.seen++;
       const m = v.model ?? {};
+      // O grupo é de carros: motos (model.type "2") ficam de fora e, como não
+      // são "vistas", são desativadas no fim de uma leitura completa.
+      if (String(m.type ?? '1') !== '1') continue;
+      result.seen++;
       const data = {
         title: `${m.brandName ?? ''} ${m.name ?? ''} ${m.version ?? ''}`.replace(/\s+/g, ' ').trim(),
         brand: m.brandName ?? null,

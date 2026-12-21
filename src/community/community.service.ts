@@ -30,12 +30,13 @@ export interface ScheduleItem {
 export const DEFAULT_SCHEDULE: ScheduleItem[] = [
   { time: '09:00', type: 'new_offers' },
   { time: '12:30', type: 'deals' },
-  { time: '18:00', type: 'content' },
+  // Artigo do blog AutosCar 2x por semana: terça e sexta.
+  { time: '18:00', type: 'blog', days: [2, 5] },
 ];
 
 const DEFAULT_DESCRIPTION = `🚗 Grupo oficial de ofertas da AutosCar (autoscar.com.br)
 
-Todo dia: carros que acabaram de chegar no portal, oportunidades com preço baixo, lançamentos e curiosidades. Toda semana: enquete para você escolher o que quer ver aqui.
+Todo dia: carros que acabaram de chegar no portal e oportunidades com preço baixo. Duas vezes por semana: artigo do blog AutosCar. Toda semana: enquete para você escolher o que quer ver aqui.
 
 Só os administradores enviam mensagens. Gostou de um carro? Toque no link do anúncio ou fale com nosso consultor.`;
 
