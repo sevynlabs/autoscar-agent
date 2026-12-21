@@ -62,6 +62,11 @@ export function waLink(phone: string, text: string): string {
   return `https://wa.me/${phone.replace(/\D/g, '')}?text=${encodeURIComponent(text)}`;
 }
 
+/** Link curto do anúncio; abre a mesma página do link longo. */
+export function shortAdUrl(id: number): string {
+  return `https://www.autoscar.com.br/carros/${id}`;
+}
+
 export function adCaption(ad: AdLike, ctaPhone: string): string {
   const lines = [`🚗 *${ad.title}*`];
   const specs = [ad.year, ad.km != null && ad.km > 0 ? `${ad.km.toLocaleString('pt-BR')} km` : ad.km === 0 ? '0 km' : null]
@@ -74,10 +79,9 @@ export function adCaption(ad: AdLike, ctaPhone: string): string {
   } else {
     lines.push(`💰 *${brl(ad.price)}*`);
   }
-  lines.push('', `🔗 Ver fotos e detalhes: ${ad.url}`);
-  if (ctaPhone) {
-    lines.push(`💬 Quero esse carro: ${waLink(ctaPhone, `Olá! Tenho interesse neste carro que vi no grupo de ofertas: ${ad.url}`)}`);
-  }
+  // Um único link: o curto do anúncio (sem link de WhatsApp).
+  void ctaPhone;
+  lines.push('', `🔗 ${shortAdUrl(ad.id)}`);
   return lines.join('\n');
 }
 
