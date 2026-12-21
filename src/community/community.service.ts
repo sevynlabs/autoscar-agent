@@ -15,6 +15,7 @@ import {
   pickBlogArticle,
   blogPostText,
   pollOptions,
+  isRealCarPhoto,
   type AdLike,
 } from './content.js';
 
@@ -290,7 +291,7 @@ interface Built {
   adIds?: number[];
 }
 
-/** Só anúncios cuja foto existe e abre como imagem; no máximo `limit`. */
+/** Só anúncios cuja foto existe, abre e mostra o carro de verdade; no máximo `limit`. */
 async function withWorkingPhoto<T extends { photo: string | null }>(ads: T[], limit: number): Promise<T[]> {
   const out: T[] = [];
   for (const ad of ads) {
@@ -302,7 +303,13 @@ async function withWorkingPhoto<T extends { photo: string | null }>(ads: T[], li
       // não ser página de erro.
       const type = (res.headers.get('content-type') ?? '').toLowerCase();
       const size = Number(res.headers.get('content-length') ?? '1');
-      if (res.ok && size > 0 && !/text|html|xml|json/.test(type)) out.push(ad);
+      if (!res.ok || size <= 0 || /text|html|xml|json/.test(type)) continue;
+      // Imagem ilustrativa (carro coberto, logo, "sem foto"): descarta.
+      if (!(await isRealCarPhoto(ad.photo))) {
+        log('oferta descartada: foto ilustrativa', { photo: ad.photo });
+        continue;
+      }
+      out.push(ad);
     } catch {
       // foto fora do ar: descarta
     }
