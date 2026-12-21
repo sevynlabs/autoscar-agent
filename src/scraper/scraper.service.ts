@@ -2,7 +2,9 @@ import type { Vehicle } from './vehicle.schema.js';
 import { getCachedVehicle, cacheVehicle } from './scraper.cache.js';
 
 const API_BASE = 'https://dhqmwf73sb.execute-api.us-east-1.amazonaws.com/prd';
-const PHOTO_BASE = 'https://autoscar-storage-prd.s3.amazonaws.com/';
+// As fotos dos anúncios (images/users/...) ficam no bucket autoscar-assets-prd;
+// o autoscar-storage-prd responde 404 para elas.
+const PHOTO_BASE = 'https://autoscar-assets-prd.s3.amazonaws.com/';
 
 // Hard ceiling for the external autoscar API. Node's fetch (undici) has no
 // default timeout, so without this a slow/unreachable API hangs the request

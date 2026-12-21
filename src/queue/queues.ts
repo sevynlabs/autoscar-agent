@@ -46,3 +46,13 @@ export function getSellerNotificationQueue(): Queue {
   }
   return sellerNotificationQueue!;
 }
+
+let communityQueue: Queue | null = null;
+
+/** Grupos de ofertas: relógio da agenda e publicações manuais. */
+export function getCommunityQueue(): Queue {
+  if (!communityQueue) {
+    communityQueue = new Queue('community', { connection: { url: getRedisUrl() } });
+  }
+  return communityQueue!;
+}

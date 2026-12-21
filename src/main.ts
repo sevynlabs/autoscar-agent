@@ -5,6 +5,7 @@ import { startFollowupWorker, getFollowupWorker } from './queue/workers/followup
 import { startFollowupWorkflowWorker, getFollowupWorkflowWorker } from './queue/workers/followup-workflow.worker.js';
 import { startReengagementWorker, getReengagementWorker } from './queue/workers/reengagement.worker.js';
 import { startSellerNotificationWorker, stopSellerNotificationWorker } from './queue/workers/seller-notification.worker.js';
+import { startCommunityWorker, stopCommunityWorker } from './queue/workers/community.worker.js';
 import { ensureSeedData } from './db/seed.js';
 import { startDbKeepalive, stopDbKeepalive } from './db/keepalive.js';
 import { startAgentProbe, stopAgentProbe } from './agent/agent-probe.js';
@@ -44,6 +45,9 @@ async function main() {
   startSellerNotificationWorker();
   server.log.info('Seller notification worker started (3-min delay)');
 
+  startCommunityWorker();
+  server.log.info('Community groups worker started (agenda checked every minute)');
+
   startDbKeepalive();
   server.log.info('DB keepalive started (4 min interval)');
 
@@ -71,6 +75,9 @@ async function main() {
 
     await stopSellerNotificationWorker();
     server.log.info('Seller notification worker closed');
+
+    await stopCommunityWorker();
+    server.log.info('Community groups worker closed');
 
     await server.close();
     server.log.info('Server closed');

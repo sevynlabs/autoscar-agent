@@ -12,7 +12,7 @@
  * callers don't need to know which Evolution flavor is behind it.
  */
 import axios, { type AxiosInstance } from 'axios';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 interface CreateInstanceResponse {
   instance: {
@@ -87,6 +87,20 @@ async function resolve(instanceName: string, fresh = false): Promise<GoInstance>
 async function forInstance(instanceName: string): Promise<AxiosInstance> {
   const inst = await resolve(instanceName);
   return http(inst.token);
+}
+
+/** whatsmeow JID object ({ User, Server }) or string -> "user@server". */
+function jidToString(j: any): string {
+  if (!j) return '';
+  if (typeof j === 'string') return j;
+  if (j.User && j.Server) return `${j.User}@${j.Server}`;
+  return '';
+}
+
+/** Message id from a /send/* response ({ data: { Info: { ID } } } or similar). */
+function messageId(data: any): string {
+  const d = data?.data ?? {};
+  return d?.Info?.ID ?? d?.info?.id ?? d?.key?.id ?? d?.ID ?? d?.id ?? '';
 }
 
 export const evolutionClient = {
@@ -289,6 +303,157 @@ export const evolutionClient = {
       console.error(`[evolution] Failed to fetch groups for ${instanceName}:`, err);
       return [];
     }
+  },
+
+  // ---- Grupos de ofertas (comunidade) ----
+
+  /** Create a group; participants are digits-only phones. Returns the group JID. */
+  async createGroup(instanceName: string, name: string, participants: string[]): Promise<string> {
+    const client = await forInstance(instanceName);
+    const { data } = await client.post('/group/create', { groupName: name, participants });
+    const d = data?.data ?? {};
+    const jid = typeof d.jid === 'string' ? d.jid : jidToString(d.jid ?? d.JID);
+    if (!jid) throw new Error('Evolution GO did not return the new group JID');
+    return jid;
+  },
+
+  /** Group subject and participant count. */
+  async getGroupInfo(instanceName: string, groupJid: string): Promise<{ name: string; size: number }> {
+    const client = await forInstance(instanceName);
+    const { data } = await client.post('/group/info', { groupJid });
+    const d = data?.data ?? {};
+    return {
+      name: d.Name ?? d.name ?? '',
+      size: Array.isArray(d.Participants) ? d.Participants.length : Array.isArray(d.participants) ? d.participants.length : 0,
+    };
+  },
+
+  /** Invite link (https://chat.whatsapp.com/...). reset=true revokes the old one. */
+  async getGroupInviteLink(instanceName: string, groupJid: string, reset = false): Promise<string> {
+    const client = await forInstance(instanceName);
+    const { data } = await client.post('/group/invitelink', { groupJid, reset });
+    const raw = data?.data;
+    const link = typeof raw === 'string' ? raw : raw?.link ?? raw?.inviteLink ?? '';
+    if (!link) throw new Error('Evolution GO did not return an invite link');
+    return link.startsWith('http') ? link : `https://chat.whatsapp.com/${link}`;
+  },
+
+  /** announcement = only admins send messages; not_announcement = everyone. */
+  async setGroupSetting(
+    instanceName: string,
+    groupJid: string,
+    action: 'announcement' | 'not_announcement' | 'locked' | 'unlocked',
+  ): Promise<void> {
+    const client = await forInstance(instanceName);
+    await client.post('/group/settings', { groupJid, action });
+  },
+
+  async setGroupDescription(instanceName: string, groupJid: string, description: string): Promise<void> {
+    const client = await forInstance(instanceName);
+    await client.post('/group/description', { groupJid, description });
+  },
+
+  async setGroupName(instanceName: string, groupJid: string, name: string): Promise<void> {
+    const client = await forInstance(instanceName);
+    await client.post('/group/name', { groupJid, name });
+  },
+
+  /** Group photo from an image URL (JPEG works best). */
+  async setGroupPhoto(instanceName: string, groupJid: string, imageUrl: string): Promise<void> {
+    const client = await forInstance(instanceName);
+    await client.post('/group/photo', { groupJid, image: imageUrl });
+  },
+
+  /** Promote participants to group admins. */
+  async promoteToAdmin(instanceName: string, groupJid: string, phones: string[]): Promise<void> {
+    if (phones.length === 0) return;
+    const client = await forInstance(instanceName);
+    await client.post('/group/participant', { groupJid, participants: phones, action: 'promote' });
+  },
+
+  /** Image with caption. Returns the message id. */
+  async sendImage(instanceName: string, to: string, imageUrl: string, caption: string): Promise<string> {
+    const client = await forInstance(instanceName);
+    const { data } = await client.post('/send/media', {
+      number: to,
+      type: 'image',
+      url: imageUrl,
+      caption,
+      filename: 'autoscar.jpg',
+    });
+    return messageId(data);
+  },
+
+  /** Text with a rich link preview. Returns the message id. */
+  async sendLink(
+    instanceName: string,
+    to: string,
+    p: { text: string; url: string; title?: string; description?: string; imageUrl?: string },
+  ): Promise<string> {
+    const client = await forInstance(instanceName);
+    const { data } = await client.post('/send/link', {
+      number: to,
+      text: p.text,
+      url: p.url,
+      title: p.title ?? '',
+      description: p.description ?? '',
+      imgUrl: p.imageUrl ?? '',
+    });
+    return messageId(data);
+  },
+
+  /** Single-choice poll. Returns the poll message id (needed for results). */
+  async sendPoll(instanceName: string, to: string, question: string, options: string[]): Promise<string> {
+    const client = await forInstance(instanceName);
+    const { data } = await client.post('/send/poll', { number: to, question, options, maxAnswer: 1 });
+    return messageId(data);
+  },
+
+  /**
+   * Let group events through (ignoreGroups=false) so poll votes cast in the
+   * groups are stored by Evolution GO. Our webhook already drops group messages.
+   */
+  async allowGroupEvents(instanceName: string): Promise<void> {
+    const inst = await resolve(instanceName, true);
+    const client = http(inst.token);
+    let current: Record<string, unknown> = {};
+    try {
+      const { data } = await client.get(`/instance/${inst.id}/advanced-settings`);
+      current = data?.data ?? {};
+    } catch {}
+    if (current.ignoreGroups === false) return;
+    await client.put(`/instance/${inst.id}/advanced-settings`, {
+      alwaysOnline: !!current.alwaysOnline,
+      rejectCall: !!current.rejectCall,
+      msgRejectCall: String(current.msgRejectCall ?? ''),
+      readMessages: !!current.readMessages,
+      ignoreGroups: false,
+      ignoreStatus: current.ignoreStatus === undefined ? true : !!current.ignoreStatus,
+    });
+  },
+
+  /**
+   * Votes per option for a poll sent by this instance. Evolution GO stores each
+   * vote as the hex SHA-256 of the option text, so we map hashes back to names.
+   */
+  async getPollResults(
+    instanceName: string,
+    pollMessageId: string,
+    options: string[],
+  ): Promise<{ voters: number; counts: Record<string, number> }> {
+    const client = await forInstance(instanceName);
+    const { data } = await client.get(`/polls/${encodeURIComponent(pollMessageId)}/results`);
+    const r = data?.data ?? data ?? {};
+    const byHash = new Map(options.map((o) => [createHash('sha256').update(o).digest('hex'), o]));
+    const counts: Record<string, number> = Object.fromEntries(options.map((o) => [o, 0]));
+    const voters: any[] = Array.isArray(r.voters) ? r.voters : [];
+    for (const v of voters) {
+      for (const sel of Array.isArray(v.selectedOptions) ? v.selectedOptions : []) {
+        const name = byHash.get(String(sel).toLowerCase()) ?? (options.includes(sel) ? sel : null);
+        if (name) counts[name] += 1;
+      }
+    }
+    return { voters: voters.length, counts };
   },
 
   /**

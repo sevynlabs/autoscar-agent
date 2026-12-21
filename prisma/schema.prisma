@@ -267,3 +267,88 @@ model SellerNotificationLog {
   @@index([leadId])
   @@index([sellerName])
 }
+
+// ---------------------------------------------------------------------------
+// Grupos de ofertas (comunidade): grupos de WhatsApp numerados (#01, #02...)
+// criados e alimentados por um agente próprio, pela instância Evolution GO.
+// ---------------------------------------------------------------------------
+
+// Configuração única (id = "default") do agente dos grupos.
+model CommunityConfig {
+  id              String   @id @default("default")
+  enabled         Boolean  @default(false)
+  instanceName    String?  // Instância Evolution GO que cria e posta (null = a conectada mais nova)
+  namePrefix      String   @default("AutosCar Ofertas")
+  capacity        Int      @default(1000) // Ao chegar aqui, cria o próximo grupo
+  adminsOnly      Boolean  @default(true) // Só administradores mandam mensagem
+  description     String   @default("") @db.Text
+  photoUrl        String?
+  adminPhones     String[] // Entram no grupo na criação e viram administradores
+  ctaPhone        String   @default("") // WhatsApp do atendimento (agente SDR) nos posts
+  carsPerPost     Int      @default(3)
+  schedule        Json     // [{ time: "09:00", type: "new_offers", days: [0..6] }]
+  pollDay         Int      @default(1) // 0 = domingo ... 6 = sábado
+  pollTime        String   @default("10:00")
+  catalogSyncTime String   @default("06:00")
+  aiModel         String   @default("gpt-4o-mini")
+  aiPrompt        String   @default("") @db.Text // Personalidade do agente dos grupos
+  updatedAt       DateTime @updatedAt
+}
+
+model CommunityGroup {
+  id            String    @id @default(cuid())
+  number        Int       @unique
+  name          String
+  jid           String    @unique
+  inviteLink    String?
+  memberCount   Int       @default(0)
+  status        String    @default("active") // "active" (recebe novos membros) | "full" | "archived"
+  lastCheckedAt DateTime?
+  createdAt     DateTime  @default(now())
+}
+
+// Uma linha por publicação (vai para todos os grupos ativos e cheios).
+model CommunityPost {
+  id         String   @id @default(cuid())
+  slotKey    String?  @unique // "2026-12-21 09:00 new_offers" — evita publicar duas vezes
+  type       String   // new_offers | deals | content | blog | poll | manual
+  status     String   // running | sent | partial | failed | skipped
+  title      String?
+  body       String?  @db.Text
+  imageUrl   String?
+  payload    Json?    // veículos, opções da enquete, envios por grupo
+  error      String?  @db.Text
+  createdAt  DateTime @default(now())
+  finishedAt DateTime?
+
+  @@index([createdAt])
+  @@index([type])
+}
+
+// Espelho dos anúncios do portal autoscar.com.br (sincronizado todo dia).
+model CatalogAd {
+  id             Int       @id // id do anúncio no portal
+  title          String
+  brand          String?
+  model          String?
+  version        String?
+  year           String?
+  km             Int?
+  price          Int       // em reais
+  previousPrice  Int?
+  priceDroppedAt DateTime?
+  photo          String?
+  url            String
+  city           String?
+  state          String?
+  sellerName     String?
+  adCreatedAt    DateTime?
+  firstSeenAt    DateTime  @default(now())
+  lastSeenAt     DateTime  @default(now())
+  active         Boolean   @default(true)
+  lastPostedAt   DateTime?
+
+  @@index([active, adCreatedAt])
+  @@index([active, price])
+  @@index([model])
+}
