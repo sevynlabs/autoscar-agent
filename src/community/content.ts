@@ -129,7 +129,7 @@ export type OfferType = 'new_offers' | 'deals' | 'variety';
 
 const OFFER_THEME: Record<OfferType, string> = {
   new_offers: 'carros anunciados nos últimos dias (não diga que entraram hoje)',
-  deals: 'carros com os melhores preços / que baixaram de preço',
+  deals: 'carros entre os mais em conta do portal',
   variety: 'carros variados, de modelos e lojas diferentes (não diga que são novidade nem que baixaram de preço)',
 };
 
@@ -146,20 +146,33 @@ const OFFER_INTROS: Record<OfferType, string[]> = {
   ],
   deals: [
     '💸 *Oportunidades do dia!* Carros com preço lá embaixo no portal AutosCar 👇',
-    '📉 *Baixou o preço!* Separei as melhores oportunidades de hoje 👇',
+    '💰 *Cabe no bolso!* Separei boas oportunidades do portal 👇',
     '🏷️ *Achados do dia:* os carros mais em conta do portal agora 👇',
   ],
 };
 
+const dropped = (a: AdLike) => a.previousPrice != null && a.previousPrice > a.price;
+const DROP_CLAIM = /\b(baix(ou|aram|ando)|ca(iu|íram|iram)|redu(ziu|ziram|ção|zido|zidos)|queda|desconto|descontos|promoç(ão|ões)|promocion(al|ais)|abaixou|abaixaram)(?![\p{L}])/iu;
+
+/** O texto fala em queda de preço ou desconto? Só pode quando todos os carros do post baixaram. */
+export function claimsPriceDrop(text: string): boolean {
+  return DROP_CLAIM.test(text);
+}
+
 export async function offerIntro(type: OfferType, ads: AdLike[], model: string, prompt: string): Promise<string> {
-  const list = ads.map((a) => `${a.title} ${a.year ?? ''} por ${brl(a.price)}${a.previousPrice ? ` (antes ${brl(a.previousPrice)})` : ''}`).join('; ');
+  const allDropped = ads.length > 0 && ads.every(dropped);
+  const list = ads.map((a) => `${a.title} ${a.year ?? ''} por ${brl(a.price)}${dropped(a) ? ` (antes ${brl(a.previousPrice!)})` : ''}`).join('; ');
+  const rule = allDropped
+    ? 'Todos estes carros baixaram de preço: pode dizer isso.'
+    : 'Não diga que os carros baixaram de preço nem fale em desconto, promoção ou queda.';
   const ai = await ask(
     model,
     prompt || DEFAULT_AI_PROMPT,
-    `Escreva UMA chamada curta (até 2 linhas) para abrir um post de ${OFFER_THEME[type]} no grupo. Carros: ${list}. Termine com 👇. Não liste os carros, eles vêm em seguida.`,
+    `Escreva UMA chamada curta (até 2 linhas) para abrir um post de ${OFFER_THEME[type]} no grupo. Carros: ${list}. ${rule} Termine com 👇. Não liste os carros, eles vêm em seguida.`,
     120,
   );
-  if (ai) return ai;
+  // A IA às vezes ignora a regra: nesse caso usa um texto pronto.
+  if (ai && (allDropped || !claimsPriceDrop(ai))) return ai;
   const pool = OFFER_INTROS[type];
   return pool[new Date().getDate() % pool.length];
 }
