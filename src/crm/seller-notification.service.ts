@@ -363,6 +363,9 @@ export async function buildLeadSummary(
   if (lead.campaignCode) {
     lines.push(`📢 Campanha: ${lead.campaignCode}`);
   }
+  if (lead.utmSource === 'whatsapp' && lead.utmMedium === 'grupo') {
+    lines.push('👥 Origem: grupo de ofertas AutosCar');
+  }
   // Meta click-to-WhatsApp ad that opened the chat.
   if (lead.adSourceId || lead.adHeadline) {
     lines.push(`📱 Anúncio Meta: ${lead.adHeadline?.trim() || lead.adSourceId}`);

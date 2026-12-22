@@ -271,7 +271,7 @@ export async function composePost<T extends Rotatable>(
 }
 
 /** Última vez que cada loja e cidade apareceu no grupo e modelos dos últimos 7 dias. */
-async function rotationState(): Promise<RotationState> {
+export async function rotationState(): Promise<RotationState> {
   const posted = await prisma.catalogAd.findMany({
     where: { lastPostedAt: { not: null } },
     select: { id: true, brand: true, model: true, sellerName: true, city: true, lastPostedAt: true },
@@ -352,18 +352,61 @@ export async function findDeals(limit: number) {
   });
 }
 
-/** Ofertas variadas: qualquer carro do catálogo, sorteado, com rodízio de cidades, lojas e modelos. */
-export async function findVariety(limit: number) {
-  return byCity(limit, async (city) => {
-    const ads = await prisma.catalogAd.findMany({
-      where: { ...publishable(), ...city, price: { gte: 10_000 }, ...notRecentlyPosted() },
+/** Todos os carros que podem entrar numa rodada sortida, com a marca de novidade. */
+export async function mixPool() {
+  const [ads, state] = await Promise.all([
+    prisma.catalogAd.findMany({ where: { ...publishable(), price: { gte: 10_000 }, ...notRecentlyPosted() } }),
+    rotationState(),
+  ]);
+  const week = Date.now() - 7 * DAY;
+  const pool = ads.map((a) => ({
+    ...a,
+    fresh:
+      (a.lastPostedAt === null && Math.max(a.firstSeenAt.getTime(), a.adCreatedAt?.getTime() ?? 0) >= week) ||
+      (a.priceDroppedAt?.getTime() ?? 0) >= Date.now() - 3 * DAY,
+  }));
+  return { pool, state };
+}
+
+export const isHomeCity = (ad: { city: string | null }) => ad.city?.trim().toLowerCase() === HOME_CITY.toLowerCase();
+
+/**
+ * Confere o anúncio no portal na hora de postar: o catálogo é lido uma vez por
+ * dia, e nesse meio tempo o carro pode ter sido vendido ou mudado de preço.
+ * Atualiza o objeto com o preço atual; false = anúncio fora do ar.
+ */
+export async function refreshLive(ad: {
+  id: number;
+  price: number;
+  previousPrice: number | null;
+}): Promise<boolean> {
+  let live: any;
+  try {
+    const res = await fetch(`${API_BASE}/advertisement/${ad.id}`, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(10_000),
     });
-    for (let i = ads.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [ads[i], ads[j]] = [ads[j], ads[i]];
+    live = await res.json().catch(() => null);
+    if (res.status === 404 || live?.statusCode === 404) {
+      await prisma.catalogAd.update({ where: { id: ad.id }, data: { active: false } });
+      return false;
     }
-    return [ads];
-  });
+    if (!res.ok) return true; // portal instável: vale o catálogo do dia
+  } catch {
+    return true;
+  }
+  const price = Math.round(Number(live?.price) || 0);
+  if (price < 10_000) return false;
+  if (price !== ad.price) {
+    const drop = price < ad.price;
+    const data = drop
+      ? { price, previousPrice: ad.price, priceDroppedAt: new Date() }
+      : { price, previousPrice: null, priceDroppedAt: null };
+    await prisma.catalogAd.update({ where: { id: ad.id }, data });
+    ad.previousPrice = data.previousPrice;
+    ad.price = price;
+  }
+  return true;
 }
 
 /** Modelos mais anunciados — base para a enquete semanal. */

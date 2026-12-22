@@ -6,6 +6,7 @@ import { getCommunityQueue } from '../queues.js';
 import {
   activeGroup,
   checkCapacity,
+  closeInterruptedPosts,
   getConfig,
   runCatalogSync,
   runPost,
@@ -115,6 +116,7 @@ export function startCommunityWorker(): Worker {
     console.log(JSON.stringify({ level: 'error', msg: '[community] job falhou', job: job?.name, error: err.message }));
   });
 
+  closeInterruptedPosts().catch(() => {});
   scheduleCommunityTick().catch((err) =>
     console.log(JSON.stringify({ level: 'error', msg: '[community] falha ao agendar o relógio', error: err.message })),
   );

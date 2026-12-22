@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
+import { ResultsTab } from './results';
 import {
   Users, MessagesSquare, Link2, Copy, Check, Plus, RefreshCw, Send, Save, Loader2,
   CalendarClock, Bot, Car, BarChart3, Newspaper, Sparkles, Trash2, Power, ExternalLink, Database,
@@ -23,6 +24,8 @@ interface Config {
   adminPhones: string[];
   ctaPhone: string;
   carsPerPost: number;
+  carsTarget: number;
+  linkMode: 'site' | 'tracked';
   schedule: ScheduleItem[];
   pollDay: number;
   pollTime: string;
@@ -132,7 +135,7 @@ function CopyButton({ text }: { text: string }) {
 
 export default function GruposPage() {
   const qc = useQueryClient();
-  const [tab, setTab] = useState<'grupos' | 'agenda' | 'config' | 'historico'>('grupos');
+  const [tab, setTab] = useState<'grupos' | 'resultados' | 'agenda' | 'config' | 'historico'>('grupos');
   const [flash, setFlash] = useState<{ ok: boolean; text: string } | null>(null);
 
   const { data, isLoading, error } = useQuery({
@@ -258,7 +261,7 @@ export default function GruposPage() {
       {/* Abas */}
       <div className="flex gap-1 border-b border-neutral-200 dark:border-white/[0.06] overflow-x-auto">
         {([
-          ['grupos', 'Grupos'], ['agenda', 'Agenda e publicações'], ['config', 'Configurações'], ['historico', 'Histórico'],
+          ['grupos', 'Grupos'], ['resultados', 'Resultados'], ['agenda', 'Agenda e publicações'], ['config', 'Configurações'], ['historico', 'Histórico'],
         ] as const).map(([k, label]) => (
           <button key={k} onClick={() => setTab(k)}
             className={`px-3 sm:px-4 py-2 text-sm font-medium border-b-2 -mb-px whitespace-nowrap transition-colors ${tab === k ? 'border-red-600 text-red-600' : 'border-transparent text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200'}`}>
@@ -356,6 +359,8 @@ export default function GruposPage() {
         </div>
       )}
 
+      {tab === 'resultados' && <ResultsTab />}
+
       {tab === 'agenda' && (
         <div className="grid lg:grid-cols-2 gap-4">
           <div className={`${card} p-4 sm:p-5 space-y-4`}>
@@ -390,12 +395,23 @@ export default function GruposPage() {
                 <input type="time" value={form.catalogSyncTime} onChange={(e) => set('catalogSyncTime', e.target.value)} className={inputCls} />
               </div>
               <div>
-                <label className={labelCls}>Carros por post</label>
-                <input type="number" min={1} max={6} value={form.carsPerPost} onChange={(e) => set('carsPerPost', Number(e.target.value))} className={inputCls} />
+                <label className={labelCls} htmlFor="cars-now">Ofertas por rodada hoje</label>
+                <input id="cars-now" type="number" min={1} max={30} value={form.carsPerPost} onChange={(e) => set('carsPerPost', Number(e.target.value))} className={inputCls} />
+              </div>
+              <div>
+                <label className={labelCls} htmlFor="cars-target">Meta (sobe 2 por dia)</label>
+                <input id="cars-target" type="number" min={1} max={30} value={form.carsTarget} onChange={(e) => set('carsTarget', Number(e.target.value))} className={inputCls} />
+              </div>
+              <div>
+                <label className={labelCls} htmlFor="link-mode">Link das ofertas</label>
+                <select id="link-mode" value={form.linkMode} onChange={(e) => set('linkMode', e.target.value as Config['linkMode'])} className={inputCls}>
+                  <option value="site">Direto no portal (não conta cliques)</option>
+                  <option value="tracked">Curto, contando os cliques</option>
+                </select>
               </div>
             </div>
             <button className={btnPrimary} disabled={save.isPending}
-              onClick={() => save.mutate({ schedule: form.schedule, pollDay: form.pollDay, pollTime: form.pollTime, catalogSyncTime: form.catalogSyncTime, carsPerPost: form.carsPerPost })}>
+              onClick={() => save.mutate({ schedule: form.schedule, pollDay: form.pollDay, pollTime: form.pollTime, catalogSyncTime: form.catalogSyncTime, carsPerPost: form.carsPerPost, carsTarget: form.carsTarget, linkMode: form.linkMode })}>
               {save.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Salvar agenda
             </button>
           </div>

@@ -55,3 +55,19 @@ export function extractCampaign(
 
   return { cleanUrl, campaignCode };
 }
+
+export interface Utm {
+  utmSource: string;
+  utmMedium: string | null;
+  utmCampaign: string | null;
+}
+
+/**
+ * UTM do link que o site coloca na mensagem do WhatsApp. É assim que um lead do
+ * grupo de ofertas é reconhecido (whatsapp / grupo / ofertas-01).
+ */
+export function extractUtm(message: string): Utm | null {
+  const get = (name: string) => sanitizeCode(message.match(new RegExp(`[?&]${name}=([A-Za-z0-9_-]{1,64})`, 'i'))?.[1])?.toLowerCase() ?? null;
+  const utmSource = get('utm_source');
+  return utmSource ? { utmSource, utmMedium: get('utm_medium'), utmCampaign: get('utm_campaign') } : null;
+}

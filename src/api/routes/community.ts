@@ -1,9 +1,10 @@
-import { FastifyInstance } from 'fastify';
+import { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
 import prisma from '../../db/prisma.js';
 import { getCommunityQueue } from '../../queue/queues.js';
 import { catalogStats } from '../../community/catalog.js';
+import { insights, recordClick, siteLink } from '../../community/tracking.js';
 import {
   POST_TYPES,
   activeGroup,
@@ -26,7 +27,9 @@ const configSchema = z.object({
   photoUrl: z.string().url().nullable().or(z.literal('')).optional(),
   adminPhones: z.array(z.string()).max(20).optional(),
   ctaPhone: z.string().max(20).optional(),
-  carsPerPost: z.number().int().min(1).max(6).optional(),
+  carsPerPost: z.number().int().min(1).max(30).optional(),
+  carsTarget: z.number().int().min(1).max(30).optional(),
+  linkMode: z.enum(['site', 'tracked']).optional(),
   schedule: z
     .array(z.object({ time: hhmm, type: z.enum(POST_TYPES), days: z.array(z.number().int().min(0).max(6)).optional() }))
     .max(12)
@@ -40,12 +43,35 @@ const configSchema = z.object({
 
 const JOIN_PATH = '/community/join';
 
+const visitorOf = (request: FastifyRequest) => ({
+  ip: String(request.headers['x-forwarded-for'] ?? request.ip).split(',')[0].trim(),
+  userAgent: String(request.headers['user-agent'] ?? ''),
+});
+
 export default async function communityRoutes(fastify: FastifyInstance) {
   // Link fixo e público: sempre leva ao grupo que está recebendo membros.
-  fastify.get(JOIN_PATH, async (_request, reply) => {
+  // ?origem=story|bio|site... separa de onde vêm os cliques no convite.
+  fastify.get(JOIN_PATH, async (request, reply) => {
     const g = await activeGroup();
+    const raw = String((request.query as { origem?: string }).origem ?? '').toLowerCase();
+    recordClick({ kind: 'join', groupNumber: g?.number, source: raw.match(/^[a-z0-9_-]{1,40}$/)?.[0], ...visitorOf(request) }).catch(() => {});
     if (!g?.inviteLink) return reply.code(503).type('text/html; charset=utf-8').send('<p>Grupo temporariamente indisponível. Tente de novo em alguns minutos.</p>');
     return reply.redirect(g.inviteLink, 302);
+  });
+
+  // Link da oferta que conta o clique e leva à página do carro (modo "tracked").
+  // O registro nunca segura nem impede a abertura do anúncio.
+  fastify.get('/community/c/:code', async (request, reply) => {
+    const m = (request.params as { code: string }).code.match(/^(\d{4,9})-(\d{1,3})$/);
+    if (!m) return reply.redirect('https://www.autoscar.com.br', 302);
+    const [adId, groupNumber] = [Number(m[1]), Number(m[2])];
+    recordClick({ kind: 'ad', adId, groupNumber, ...visitorOf(request) }).catch(() => {});
+    return reply.header('Cache-Control', 'no-store').redirect(siteLink(adId, groupNumber), 302);
+  });
+
+  fastify.get('/community/insights', async (request) => {
+    const days = Number((request.query as { days?: string }).days);
+    return insights([7, 30, 90].includes(days) ? days : 30);
   });
 
   fastify.get('/community/overview', async () => {
