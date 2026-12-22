@@ -418,24 +418,6 @@ export const evolutionClient = {
     return messageId(data);
   },
 
-  /** Text with a rich link preview. Returns the message id. */
-  async sendLink(
-    instanceName: string,
-    to: string,
-    p: { text: string; url: string; title?: string; description?: string; imageUrl?: string },
-  ): Promise<string> {
-    const client = await forInstance(instanceName);
-    const { data } = await client.post('/send/link', {
-      number: to,
-      text: p.text,
-      url: p.url,
-      title: p.title ?? '',
-      description: p.description ?? '',
-      imgUrl: p.imageUrl ?? '',
-    });
-    return messageId(data);
-  },
-
   /** Single-choice poll. Returns the poll message id (needed for results). */
   async sendPoll(instanceName: string, to: string, question: string, options: string[]): Promise<string> {
     const client = await forInstance(instanceName);

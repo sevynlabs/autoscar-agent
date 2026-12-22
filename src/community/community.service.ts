@@ -30,19 +30,19 @@ export interface ScheduleItem {
 }
 
 export const DEFAULT_SCHEDULE: ScheduleItem[] = [
+  // Artigo do blog AutosCar todo dia de manhã.
+  { time: '07:00', type: 'blog' },
   { time: '09:00', type: 'new_offers' },
   { time: '11:00', type: 'variety' },
   { time: '12:30', type: 'deals' },
   { time: '15:00', type: 'variety' },
   { time: '17:00', type: 'deals' },
-  // Artigo do blog AutosCar 2x por semana: terça e sexta.
-  { time: '18:00', type: 'blog', days: [2, 5] },
   { time: '19:00', type: 'variety' },
 ];
 
 const DEFAULT_DESCRIPTION = `🚗 Grupo oficial de ofertas da AutosCar (autoscar.com.br)
 
-Todo dia: carros que acabaram de chegar no portal e oportunidades com preço baixo. Duas vezes por semana: artigo do blog AutosCar. Toda semana: enquete para você escolher o que quer ver aqui.
+Todo dia: carros que acabaram de chegar no portal e oportunidades com preço baixo. Toda manhã: artigo do blog AutosCar. Toda semana: enquete para você escolher o que quer ver aqui.
 
 Só os administradores enviam mensagens. Gostou de um carro? Toque no link do anúncio ou fale com nosso consultor.`;
 
@@ -233,11 +233,17 @@ async function sendOne(instance: string, jid: string, m: Message): Promise<strin
       // descartada (conta como falha), nunca enviada só com o texto.
       return evolutionClient.sendImage(instance, jid, m.url, m.caption);
     case 'link':
-      try {
-        return await evolutionClient.sendLink(instance, jid, m);
-      } catch {
-        return (await evolutionClient.sendText(instance, jid, m.text)).key.id;
+      // Vai como foto com legenda, igual às ofertas. O /send/link da Evolution GO
+      // embute a imagem inteira como miniatura: com capa grande ele responde
+      // "enviado", mas a mensagem não aparece no grupo.
+      if (m.imageUrl) {
+        try {
+          return await evolutionClient.sendImage(instance, jid, m.imageUrl, m.text);
+        } catch (err) {
+          log('capa do artigo falhou, enviando só o texto', { jid, error: (err as Error).message });
+        }
       }
+      return (await evolutionClient.sendText(instance, jid, m.text)).key.id;
     case 'poll':
       return evolutionClient.sendPoll(instance, jid, m.question, m.options);
   }

@@ -227,7 +227,34 @@ export async function fetchArticle(url: string): Promise<Article | null> {
   }
 }
 
-/** Artigo mais novo do blog ainda não compartilhado (ou não compartilhado há 90 dias). */
+/**
+ * Capa em JPEG/PNG leve, convertida pelo próprio blog. O WhatsApp não aceita
+ * AVIF nem WebP como foto; sem versão compatível devolve '' (vai só o texto).
+ */
+export async function whatsappCover(image: string): Promise<string> {
+  if (!image) return '';
+  // Quando a conversão não diminui o arquivo, o blog devolve o original: tenta
+  // tamanhos menores antes de desistir.
+  const converted = [1200, 828, 640].map(
+    (w) => `https://blog.autoscar.com.br/_next/image?url=${encodeURIComponent(image)}&w=${w}&q=75`,
+  );
+  for (const url of [...converted, image]) {
+    try {
+      const res = await fetch(url, { headers: { Accept: 'image/jpeg,image/png' }, signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) continue;
+      const head = new Uint8Array(await res.arrayBuffer()).subarray(0, 4);
+      const jpeg = head[0] === 0xff && head[1] === 0xd8;
+      const png = head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47;
+      if (jpeg || png) return url;
+    } catch {}
+  }
+  return '';
+}
+
+/**
+ * Artigo mais novo do blog ainda não compartilhado (ou não compartilhado há 90
+ * dias). Quando todos já saíram, repete o que foi compartilhado há mais tempo.
+ */
 export async function pickBlogArticle(): Promise<Article | null> {
   let urls: { loc: string; lastmod: string }[] = [];
   try {
@@ -242,15 +269,28 @@ export async function pickBlogArticle(): Promise<Article | null> {
   }
 
   const recent = await prisma.communityPost.findMany({
-    where: { type: { in: ['blog', 'content'] }, createdAt: { gte: new Date(Date.now() - 90 * 86400_000) } },
+    where: {
+      type: { in: ['blog', 'content'] },
+      status: { in: ['sent', 'partial'] },
+      createdAt: { gte: new Date(Date.now() - 90 * 86400_000) },
+    },
     select: { payload: true },
+    orderBy: { createdAt: 'asc' },
   });
-  const shared = new Set(recent.map((p) => (p.payload as any)?.articleUrl).filter(Boolean));
+  // Posição do último envio de cada artigo: quanto menor, mais antigo.
+  const shared = new Map<string, number>();
+  recent.forEach((p, i) => {
+    const url = (p.payload as any)?.articleUrl;
+    if (url) shared.set(url, i);
+  });
+  const queue = [
+    ...urls.filter((u) => !shared.has(u.loc)),
+    ...urls.filter((u) => shared.has(u.loc)).sort((a, b) => shared.get(a.loc)! - shared.get(b.loc)!),
+  ];
 
-  for (const u of urls) {
-    if (shared.has(u.loc)) continue;
+  for (const u of queue) {
     const art = await fetchArticle(u.loc);
-    if (art) return art;
+    if (art) return { ...art, image: await whatsappCover(art.image) };
   }
   return null;
 }
