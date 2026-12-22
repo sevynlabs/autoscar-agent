@@ -345,14 +345,17 @@ export const evolutionClient = {
   },
 
   /** Group subject and participant count. */
-  async getGroupInfo(instanceName: string, groupJid: string): Promise<{ name: string; size: number }> {
+  async getGroupInfo(instanceName: string, groupJid: string): Promise<{ name: string; size: number; phones: string[] }> {
     const client = await forInstance(instanceName);
     const { data } = await client.post('/group/info', { groupJid });
     const d = data?.data ?? {};
-    return {
-      name: d.Name ?? d.name ?? '',
-      size: Array.isArray(d.Participants) ? d.Participants.length : Array.isArray(d.participants) ? d.participants.length : 0,
-    };
+    const people: any[] = Array.isArray(d.Participants) ? d.Participants : Array.isArray(d.participants) ? d.participants : [];
+    // O WhatsApp pode esconder o telefone e mandar só um id "@lid": esse não serve.
+    const phones = people
+      .map((p) => [p.PhoneNumber, p.phoneNumber, p.JID, p.jid].map((j) => (typeof j === 'string' ? j : jidToString(j) ?? '')))
+      .map((ids) => ids.find((j) => j.endsWith('@s.whatsapp.net'))?.split(/[:@]/)[0] ?? '')
+      .filter(Boolean);
+    return { name: d.Name ?? d.name ?? '', size: people.length, phones };
   },
 
   /** Invite link (https://chat.whatsapp.com/...). reset=true revokes the old one. */

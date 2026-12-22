@@ -9,7 +9,8 @@ import { emitNewMessage, emitConversationUpdated, emitLeadMoved } from '../../re
 import { fireWebhooks } from '../../webhooks/webhook.service.js';
 import { runPostTurn } from '../../conversation/post-turn.js';
 import type { MessageJobData } from '../jobs/message.job.js';
-import { extractCampaign } from '../../whatsapp/campaign.js';
+import { recordGroupContact } from '../../community/tracking.js';
+import { extractCampaign, extractUtm } from '../../whatsapp/campaign.js';
 import { recordAgentFailure, recordAgentSuccess, appendAgentLog, errorDetail } from '../../agent/agent-health.js';
 
 let worker: Worker | null = null;
@@ -132,6 +133,16 @@ export function startMessageWorker(): Worker {
             data: { campaignCode },
           }).catch(() => { /* non-critical */ });
           conversation.lead.campaignCode = campaignCode;
+        }
+
+        // De onde veio o link (ex.: grupo de ofertas). Vale o primeiro contato.
+        const utm = extractUtm(message);
+        if (utm && conversation.lead) {
+          await prisma.lead.updateMany({
+            where: { id: conversation.lead.id, utmSource: null },
+            data: utm,
+          }).catch(() => { /* non-critical */ });
+          await recordGroupContact(conversation.lead.id, message, utm).catch(() => { /* non-critical */ });
         }
 
         // Record the click-to-WhatsApp ad that opened this chat. Last touch:

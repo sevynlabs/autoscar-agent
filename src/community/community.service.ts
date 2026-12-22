@@ -5,11 +5,14 @@ import type { CommunityConfig, CommunityGroup, Prisma } from '@prisma/client';
 import prisma from '../db/prisma.js';
 import { evolutionClient } from '../whatsapp/evolution.client.js';
 import { getEvolutionSender } from '../whatsapp/evolution-sender.js';
-import { composePost, findDeals, findNewAds, findVariety, popularModels, publishable, syncCatalog } from './catalog.js';
+import { composePost, findDeals, findNewAds, isHomeCity, mixPool, popularModels, publishable, refreshLive, syncCatalog } from './catalog.js';
+import { composeMix } from './mix.js';
+import { hotModels, offerLink, syncMembers } from './tracking.js';
 import {
   DEFAULT_AI_PROMPT,
   adCaption,
   brl,
+  shortAdUrl,
   dailyContent,
   offerIntro,
   pickBlogArticle,
@@ -29,13 +32,13 @@ export interface ScheduleItem {
   days?: number[]; // 0 = domingo ... 6 = sábado; vazio = todos os dias
 }
 
+// Uma rodada sortida a cada 2 horas; artigo do blog terça e sexta às 18h.
 export const DEFAULT_SCHEDULE: ScheduleItem[] = [
-  { time: '09:00', type: 'new_offers' },
+  { time: '09:00', type: 'variety' },
   { time: '11:00', type: 'variety' },
-  { time: '12:30', type: 'deals' },
+  { time: '13:00', type: 'variety' },
   { time: '15:00', type: 'variety' },
-  { time: '17:00', type: 'deals' },
-  // Artigo do blog AutosCar 2x por semana: terça e sexta.
+  { time: '17:00', type: 'variety' },
   { time: '18:00', type: 'blog', days: [2, 5] },
   { time: '19:00', type: 'variety' },
 ];
@@ -47,6 +50,9 @@ Todo dia: carros que acabaram de chegar no portal e oportunidades com preço bai
 Só os administradores enviam mensagens. Gostou de um carro? Toque no link do anúncio ou fale com nosso consultor.`;
 
 const PACE_MS = 2500;
+/** Intervalo entre ofertas da mesma rodada: 55 a 85 s (20 ofertas em ~25 min). */
+const offerGapMs = () => 55_000 + Math.floor(Math.random() * 30_000);
+export const MAX_CARS = 30;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function log(msg: string, extra: Record<string, unknown> = {}) {
@@ -156,11 +162,14 @@ export async function checkCapacity(): Promise<{ created: CommunityGroup | null 
       }
       await prisma.communityGroup.update({ where: { id: g.id }, data });
       g.memberCount = info.size;
+      await syncMembers(g.number, info.phones).catch((err) => log('falha ao gravar membros', { error: (err as Error).message }));
     } catch (err) {
       log('falha ao ler grupo', { jid: g.jid, error: (err as Error).message });
     }
     await sleep(500);
   }
+
+  await savePollResults().catch((err) => log('falha ao ler enquetes', { error: (err as Error).message }));
 
   const active = groups.find((g) => g.status === 'active');
   if (!active || active.memberCount >= cfg.capacity) {
@@ -211,7 +220,7 @@ export async function applySettingsToGroups(): Promise<number> {
 
 type Message =
   | { kind: 'text'; text: string }
-  | { kind: 'image'; url: string; caption: string }
+  | { kind: 'image'; url: string; caption: string; adId?: number }
   | { kind: 'link'; text: string; url: string; title: string; description: string; imageUrl: string }
   | { kind: 'poll'; question: string; options: string[] };
 
@@ -243,8 +252,12 @@ async function sendOne(instance: string, jid: string, m: Message): Promise<strin
   }
 }
 
-/** Envia a sequência de mensagens para todos os grupos (ativos e cheios). */
-async function broadcast(messages: Message[]): Promise<GroupSend[]> {
+/**
+ * Envia a sequência para todos os grupos (ativos e cheios): cada mensagem vai a
+ * todos antes da próxima. Entre ofertas há uma pausa de cerca de 1 minuto. O
+ * link de cada oferta leva o UTM do grupo em que foi postada.
+ */
+async function broadcast(messages: Message[], onOffer?: (adId: number) => Promise<unknown>): Promise<GroupSend[]> {
   const cfg = await getConfig();
   const instance = await resolveInstance(cfg);
   const groups = await prisma.communityGroup.findMany({
@@ -253,23 +266,47 @@ async function broadcast(messages: Message[]): Promise<GroupSend[]> {
   });
   if (groups.length === 0) throw new Error('Nenhum grupo criado ainda');
 
-  const results: GroupSend[] = [];
-  for (const g of groups) {
-    const r: GroupSend = { groupJid: g.jid, number: g.number, ok: 0, failed: 0 };
-    for (const m of messages) {
+  const results: GroupSend[] = groups.map((g) => ({ groupJid: g.jid, number: g.number, ok: 0, failed: 0 }));
+  for (const [i, m] of messages.entries()) {
+    const adId = m.kind === 'image' ? m.adId : undefined;
+    if (adId && i > 1) await sleep(offerGapMs());
+    let delivered = false;
+    for (const r of results) {
+      const msg =
+        m.kind === 'image' && adId
+          ? { ...m, caption: m.caption.replace(shortAdUrl(adId), offerLink(adId, r.number, cfg.linkMode)) }
+          : m;
       try {
-        const id = await sendOne(instance, g.jid, m);
+        const id = await sendOne(instance, r.groupJid, msg);
         if (m.kind === 'poll') r.pollMessageId = id;
         r.ok++;
+        delivered = true;
       } catch (err) {
         r.failed++;
         r.error = (err as any)?.response?.data?.error ?? (err as Error).message;
       }
       await sleep(PACE_MS);
     }
-    results.push(r);
+    if (adId && delivered) await onOffer?.(adId).catch(() => {});
   }
   return results;
+}
+
+/** Reinício no meio de uma rodada: fecha o registro com o que já tinha saído. */
+export async function closeInterruptedPosts(): Promise<void> {
+  await prisma.communityPost.updateMany({
+    where: { status: 'running', createdAt: { lt: new Date(Date.now() - 60_000) } },
+    data: { status: 'partial', error: 'Interrompido por reinício do servidor', finishedAt: new Date() },
+  });
+}
+
+/** Aumento gradual: +2 ofertas por rodada a cada dia, até a meta. */
+export async function rampUpOffers(): Promise<void> {
+  const cfg = await getConfig();
+  if (cfg.carsPerPost >= cfg.carsTarget) return;
+  const carsPerPost = Math.min(cfg.carsPerPost + 2, cfg.carsTarget);
+  await prisma.communityConfig.update({ where: { id: 'default' }, data: { carsPerPost } });
+  log('ofertas por rodada aumentadas', { carsPerPost, meta: cfg.carsTarget });
 }
 
 function toAdLike(a: any): AdLike {
@@ -293,7 +330,6 @@ interface Built {
   body: string;
   imageUrl?: string;
   payload: Record<string, unknown>;
-  adIds?: number[];
 }
 
 /** A foto do anúncio existe, abre e mostra o carro de verdade? */
@@ -316,25 +352,30 @@ async function hasWorkingPhoto(ad: { photo: string | null }): Promise<boolean> {
 }
 
 async function buildOffers(type: OfferType, cfg: CommunityConfig): Promise<Built | null> {
-  const n = Math.max(1, Math.min(cfg.carsPerPost, 6));
-  // Busca candidatos a mais e descarta os que estão sem foto ou com a foto
-  // fora do ar: regra do grupo, oferta só com foto.
-  const find = { new_offers: findNewAds, deals: findDeals, variety: findVariety };
-  const pick = async (t: OfferType) => composePost(await find[t](n * 3), n, hasWorkingPhoto);
-  let ads = await pick(type);
-  if (type === 'new_offers' && ads.length === 0) {
-    // Dia sem anúncio novo: vira post de oportunidades.
-    ads = await pick('deals');
-    type = 'deals';
+  const n = Math.max(1, Math.min(cfg.carsPerPost, MAX_CARS));
+  // Regra do grupo: só sai oferta no ar, com o preço de agora e foto do carro.
+  const accept = async (ad: { id: number; price: number; previousPrice: number | null; photo: string | null }) =>
+    (await refreshLive(ad)) && (await hasWorkingPhoto(ad));
+  let ads;
+  if (type === 'variety') {
+    const [{ pool, state }, hot] = await Promise.all([mixPool(), hotModels().catch(() => new Set<string>())]);
+    ads = await composeMix(pool, n, { isHome: isHomeCity, state, hot, accept });
+  } else {
+    ads = await composePost(await (type === 'deals' ? findDeals : findNewAds)(n * 3), n, accept);
+    if (type === 'new_offers' && ads.length === 0) {
+      // Dia sem anúncio novo: vira post de oportunidades.
+      ads = await composePost(await findDeals(n * 3), n, accept);
+      type = 'deals';
+    }
   }
   if (ads.length === 0) return null;
 
   const list = ads.map(toAdLike);
-  const intro = await offerIntro(type, list, cfg.aiModel, cfg.aiPrompt);
+  const intro = await offerIntro(type, list.slice(0, 8), cfg.aiModel, cfg.aiPrompt);
   const messages: Message[] = [{ kind: 'text', text: intro }];
   for (const ad of list) {
     const caption = adCaption(ad, cfg.ctaPhone);
-    messages.push({ kind: 'image', url: ad.photo as string, caption });
+    messages.push({ kind: 'image', url: ad.photo as string, caption, adId: ad.id });
   }
   return {
     messages,
@@ -342,7 +383,6 @@ async function buildOffers(type: OfferType, cfg: CommunityConfig): Promise<Built
     body: intro,
     imageUrl: list[0]?.photo ?? undefined,
     payload: { ads: list.map((a) => ({ id: a.id, title: a.title, price: a.price, url: a.url })), postedAs: type },
-    adIds: list.map((a) => a.id),
   };
 }
 
@@ -396,6 +436,23 @@ export async function pollResults(postId: string): Promise<{ voters: number; cou
   return { voters, counts: total };
 }
 
+/** Guarda no banco o resultado das enquetes dos últimos 14 dias, para o painel. */
+async function savePollResults(): Promise<void> {
+  const polls = await prisma.communityPost.findMany({
+    where: { type: 'poll', status: { in: ['sent', 'partial'] }, createdAt: { gte: new Date(Date.now() - 14 * 86400_000) } },
+  });
+  for (const p of polls) {
+    const r = await pollResults(p.id);
+    if (!r) continue;
+    const old = (p.payload as any)?.results;
+    if (old && r.voters < old.voters) continue; // leitura incompleta não apaga votos
+    await prisma.communityPost.update({
+      where: { id: p.id },
+      data: { payload: { ...(p.payload as object), results: { ...r, updatedAt: new Date().toISOString() } } as unknown as Prisma.InputJsonValue },
+    });
+  }
+}
+
 async function buildPoll(cfg: CommunityConfig): Promise<Built> {
   const previous = await prisma.communityPost.findMany({
     where: { type: 'poll', status: { in: ['sent', 'partial'] } },
@@ -424,12 +481,12 @@ async function buildPoll(cfg: CommunityConfig): Promise<Built> {
       });
       const ads: typeof found = [];
       for (const ad of found) {
-        if (ads.length < 3 && (await hasWorkingPhoto(ad))) ads.push(ad);
+        if (ads.length < 3 && (await refreshLive(ad)) && (await hasWorkingPhoto(ad))) ads.push(ad);
       }
       if (ads.length > 0) {
         messages.push({ kind: 'text', text: `${header}\n\nVocês pediram, a gente trouxe: olha os *${winner}* disponíveis no portal 👇` });
         for (const ad of ads.map(toAdLike)) {
-          messages.push({ kind: 'image', url: ad.photo!, caption: adCaption(ad, cfg.ctaPhone) });
+          messages.push({ kind: 'image', url: ad.photo!, caption: adCaption(ad, cfg.ctaPhone), adId: ad.id });
         }
       } else {
         // Sem carro do vencedor no portal: não promete o que não tem.
@@ -477,13 +534,26 @@ export async function runPost(type: PostType, slotKey: string | null = null): Pr
       return post.id;
     }
 
-    const sends = await broadcast(built.messages);
+    // A rodada leva ~25 min: registra cada oferta na hora em que sai, para um
+    // reinício no meio não repetir carro nem perder o histórico.
+    const postId = post.id;
+    const planned = (built.payload.ads ?? []) as { id: number }[];
+    const sentIds = new Set<number>();
+    await prisma.communityPost.update({ where: { id: postId }, data: { title: built.title, body: built.body, imageUrl: built.imageUrl ?? null } });
+    const sends = await broadcast(built.messages, async (adId) => {
+      sentIds.add(adId);
+      await prisma.catalogAd.updateMany({ where: { id: adId }, data: { lastPostedAt: new Date() } });
+      if (planned.length) {
+        await prisma.communityPost.update({
+          where: { id: postId },
+          data: { payload: { ...built!.payload, ads: planned.filter((a) => sentIds.has(a.id)) } as unknown as Prisma.InputJsonValue },
+        });
+      }
+    });
+    if (planned.length) built.payload.ads = planned.filter((a) => sentIds.has(a.id));
     const okGroups = sends.filter((s) => s.failed === 0).length;
     const status = okGroups === sends.length ? 'sent' : sends.some((s) => s.ok > 0) ? 'partial' : 'failed';
 
-    if (built.adIds?.length && status !== 'failed') {
-      await prisma.catalogAd.updateMany({ where: { id: { in: built.adIds } }, data: { lastPostedAt: new Date() } });
-    }
     await prisma.communityPost.update({
       where: { id: post.id },
       data: {
@@ -518,6 +588,7 @@ export async function runCatalogSync(slotKey: string | null = null) {
   }
   try {
     const r = await syncCatalog();
+    if (slotKey && r.complete) await rampUpOffers().catch(() => {});
     await prisma.communityPost.update({
       where: { id: post.id },
       data: {

@@ -52,7 +52,9 @@ export async function buildServer() {
     allowList: (req) => {
       const url = req.url ?? '';
       // Exclude webhooks and health checks from rate limiting
-      return url.startsWith('/webhook') || url === '/health';
+      // Os cliques do grupo chegam todos pelo IP do frontend: um pico não pode
+      // derrubar o link da oferta nem o do convite.
+      return url.startsWith('/webhook') || url === '/health' || url.startsWith('/community/c/') || url.startsWith('/community/join');
     },
   });
 

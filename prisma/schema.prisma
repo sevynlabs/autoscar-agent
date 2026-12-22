@@ -85,6 +85,10 @@ model Lead {
   adHeadline    String?
   adCtwaClid    String?
   adClickedAt   DateTime?
+  // UTM do link que abriu a conversa (grupo de ofertas: whatsapp / grupo / ofertas-01)
+  utmSource     String?
+  utmMedium     String?
+  utmCampaign   String?
   stageId       String?
   stage         Stage?        @relation(fields: [stageId], references: [id])
   pipelineId    String?
@@ -285,7 +289,9 @@ model CommunityConfig {
   photoUrl        String?
   adminPhones     String[] // Entram no grupo na criação e viram administradores
   ctaPhone        String   @default("") // WhatsApp do atendimento (agente SDR) nos posts
-  carsPerPost     Int      @default(3)
+  carsPerPost     Int      @default(3) // Ofertas por rodada hoje; sobe sozinho até carsTarget
+  carsTarget      Int      @default(20)
+  linkMode        String   @default("site") // "site" = link do portal com UTM | "tracked" = link que conta o clique
   schedule        Json     // [{ time: "09:00", type: "new_offers", days: [0..6] }]
   pollDay         Int      @default(1) // 0 = domingo ... 6 = sábado
   pollTime        String   @default("10:00")
@@ -323,6 +329,34 @@ model CommunityPost {
 
   @@index([createdAt])
   @@index([type])
+}
+
+// Clique em oferta do grupo ("ad"), no link de entrada ("join") ou contato que
+// chegou pelo link do grupo ("lead", com visitor = id do lead). Não guarda IP:
+// nos cliques, visitor é um código que muda todo dia, só para não repetir.
+model CommunityClick {
+  id          String   @id @default(cuid())
+  kind        String   // "ad" | "join" | "lead"
+  adId        Int?
+  groupNumber Int?
+  source      String?  // origem do convite: story, bio, site...
+  visitor     String
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([adId])
+}
+
+// Quem está (ou esteve) em cada grupo, para ligar o lead à entrada no grupo.
+model CommunityMember {
+  id          String    @id @default(cuid())
+  groupNumber Int
+  phoneKey    String    // DDD + 8 últimos dígitos
+  firstSeenAt DateTime  @default(now())
+  leftAt      DateTime?
+
+  @@unique([groupNumber, phoneKey])
+  @@index([phoneKey])
 }
 
 // Espelho dos anúncios do portal autoscar.com.br (sincronizado todo dia).
