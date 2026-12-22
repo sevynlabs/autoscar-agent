@@ -5,7 +5,7 @@ import type { CommunityConfig, CommunityGroup, Prisma } from '@prisma/client';
 import prisma from '../db/prisma.js';
 import { evolutionClient } from '../whatsapp/evolution.client.js';
 import { getEvolutionSender } from '../whatsapp/evolution-sender.js';
-import { findDeals, findNewAds, findVariety, popularModels, syncCatalog } from './catalog.js';
+import { composePost, findDeals, findNewAds, findVariety, popularModels, publishable, syncCatalog } from './catalog.js';
 import {
   DEFAULT_AI_PROMPT,
   adCaption,
@@ -31,7 +31,10 @@ export interface ScheduleItem {
 
 export const DEFAULT_SCHEDULE: ScheduleItem[] = [
   { time: '09:00', type: 'new_offers' },
+  { time: '11:00', type: 'variety' },
   { time: '12:30', type: 'deals' },
+  { time: '15:00', type: 'variety' },
+  { time: '17:00', type: 'deals' },
   // Artigo do blog AutosCar 2x por semana: terça e sexta.
   { time: '18:00', type: 'blog', days: [2, 5] },
   { time: '19:00', type: 'variety' },
@@ -293,30 +296,23 @@ interface Built {
   adIds?: number[];
 }
 
-/** Só anúncios cuja foto existe, abre e mostra o carro de verdade; no máximo `limit`. */
-async function withWorkingPhoto<T extends { photo: string | null }>(ads: T[], limit: number): Promise<T[]> {
-  const out: T[] = [];
-  for (const ad of ads) {
-    if (out.length >= limit) break;
-    if (!ad.photo) continue;
-    try {
-      const res = await fetch(ad.photo, { method: 'HEAD', signal: AbortSignal.timeout(10_000) });
-      // O S3 do portal responde "Content-Type: jpeg" (sem "image/"): basta
-      // não ser página de erro.
-      const type = (res.headers.get('content-type') ?? '').toLowerCase();
-      const size = Number(res.headers.get('content-length') ?? '1');
-      if (!res.ok || size <= 0 || /text|html|xml|json/.test(type)) continue;
-      // Imagem ilustrativa (carro coberto, logo, "sem foto"): descarta.
-      if (!(await isRealCarPhoto(ad.photo))) {
-        log('oferta descartada: foto ilustrativa', { photo: ad.photo });
-        continue;
-      }
-      out.push(ad);
-    } catch {
-      // foto fora do ar: descarta
-    }
+/** A foto do anúncio existe, abre e mostra o carro de verdade? */
+async function hasWorkingPhoto(ad: { photo: string | null }): Promise<boolean> {
+  if (!ad.photo) return false;
+  try {
+    const res = await fetch(ad.photo, { method: 'HEAD', signal: AbortSignal.timeout(10_000) });
+    // O S3 do portal responde "Content-Type: jpeg" (sem "image/"): basta
+    // não ser página de erro.
+    const type = (res.headers.get('content-type') ?? '').toLowerCase();
+    const size = Number(res.headers.get('content-length') ?? '1');
+    if (!res.ok || size <= 0 || /text|html|xml|json/.test(type)) return false;
+    // Imagem ilustrativa (carro coberto, logo, "sem foto"): descarta.
+    if (await isRealCarPhoto(ad.photo)) return true;
+    log('oferta descartada: foto ilustrativa', { photo: ad.photo });
+    return false;
+  } catch {
+    return false; // foto fora do ar
   }
-  return out;
 }
 
 async function buildOffers(type: OfferType, cfg: CommunityConfig): Promise<Built | null> {
@@ -324,7 +320,7 @@ async function buildOffers(type: OfferType, cfg: CommunityConfig): Promise<Built
   // Busca candidatos a mais e descarta os que estão sem foto ou com a foto
   // fora do ar: regra do grupo, oferta só com foto.
   const find = { new_offers: findNewAds, deals: findDeals, variety: findVariety };
-  const pick = async (t: OfferType) => withWorkingPhoto(await find[t](n * 3), n);
+  const pick = async (t: OfferType) => composePost(await find[t](n * 3), n, hasWorkingPhoto);
   let ads = await pick(type);
   if (type === 'new_offers' && ads.length === 0) {
     // Dia sem anúncio novo: vira post de oportunidades.
@@ -421,11 +417,15 @@ async function buildPoll(cfg: CommunityConfig): Promise<Built> {
         .map(([o, c], i) => `${i === 0 ? '🏆' : '▫️'} ${o}: ${c} voto${c === 1 ? '' : 's'}`)
         .join('\n')}`;
       const modelName = winner.split(/\s+/).slice(1).join(' ') || winner;
-      const ads = await prisma.catalogAd.findMany({
-        where: { active: true, photo: { not: null }, model: { contains: modelName, mode: 'insensitive' } },
+      const found = await prisma.catalogAd.findMany({
+        where: { ...publishable(), model: { contains: modelName, mode: 'insensitive' } },
         orderBy: { price: 'asc' },
-        take: 3,
+        take: 9,
       });
+      const ads: typeof found = [];
+      for (const ad of found) {
+        if (ads.length < 3 && (await hasWorkingPhoto(ad))) ads.push(ad);
+      }
       if (ads.length > 0) {
         messages.push({ kind: 'text', text: `${header}\n\nVocês pediram, a gente trouxe: olha os *${winner}* disponíveis no portal 👇` });
         for (const ad of ads.map(toAdLike)) {
