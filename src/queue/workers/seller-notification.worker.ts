@@ -1,6 +1,7 @@
 import { Worker, Job } from 'bullmq';
 import prisma from '../../db/prisma.js';
 import { notifySellersGroupForLead } from '../../crm/seller-notification.service.js';
+import { vehicleKey } from '../../crm/vehicle-url.js';
 import type { SellerNotificationJobData } from '../jobs/seller-notification.job.js';
 
 let worker: Worker | null = null;
@@ -45,7 +46,7 @@ async function processSellerNotification(job: Job<SellerNotificationJobData>): P
   }
 
   // Check if vehicle URL changed since job was scheduled
-  if (lead.vehicleUrl !== vehicleUrl) {
+  if (vehicleKey(lead.vehicleUrl) !== vehicleKey(vehicleUrl)) {
     console.log(JSON.stringify({
       level: 'info',
       msg: '[seller-notification-worker] Vehicle URL changed, skipping (new job will be scheduled)',

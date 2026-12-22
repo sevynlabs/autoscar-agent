@@ -2,7 +2,7 @@ import prisma from '../db/prisma.js';
 import { getDefaultPipeline, getStageByName } from './pipeline.service.js';
 import { emitLeadCreated, emitLeadUpdated, emitLeadMoved } from '../realtime/emitter.js';
 import { fireWebhooks } from '../webhooks/webhook.service.js';
-import { cleanVehicleUrl } from './vehicle-url.js';
+import { cleanVehicleUrl, vehicleKey } from './vehicle-url.js';
 
 export async function upsertLead(data: {
   phone: string;
@@ -64,7 +64,8 @@ export async function updateLead(
     });
 
     // If vehicle URL changed, reset notification status to allow new notification
-    if (currentLead && currentLead.vehicleUrl !== data.vehicleUrl) {
+    // (o mesmo carro com o link escrito de outro jeito não conta como troca)
+    if (currentLead && vehicleKey(currentLead.vehicleUrl) !== vehicleKey(data.vehicleUrl)) {
       finalData.sellerNotifiedAt = null;
       console.log(JSON.stringify({
         level: 'info',

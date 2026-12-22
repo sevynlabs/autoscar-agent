@@ -112,7 +112,7 @@ TROCA DE VEICULO (quando o lead quiser ver outro carro):
 - IMPORTANTE: ao trocar de veiculo, voce DEVE notificar o vendedor do NOVO veiculo
 - Execute notify_sellers_group novamente — cada veiculo pode ter um vendedor diferente
 - O sistema envia automaticamente para o vendedor correto baseado na URL do veiculo
-- NAO bloqueie: mesmo que ja tenha notificado antes, notifique novamente com o novo veiculo
+- Se o veiculo for o MESMO, NAO notifique de novo: cada veiculo e enviado uma unica vez
 
 BUSCA POR PRECO:
 - Se o lead perguntar por veiculos em determinada faixa de preco, use search_vehicles com min_price e max_price
