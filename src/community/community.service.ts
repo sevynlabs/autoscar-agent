@@ -5,7 +5,7 @@ import type { CommunityConfig, CommunityGroup, Prisma } from '@prisma/client';
 import prisma from '../db/prisma.js';
 import { evolutionClient } from '../whatsapp/evolution.client.js';
 import { getEvolutionSender } from '../whatsapp/evolution-sender.js';
-import { findDeals, findNewAds, popularModels, syncCatalog } from './catalog.js';
+import { findDeals, findNewAds, findVariety, popularModels, syncCatalog } from './catalog.js';
 import {
   DEFAULT_AI_PROMPT,
   adCaption,
@@ -17,9 +17,10 @@ import {
   pollOptions,
   isRealCarPhoto,
   type AdLike,
+  type OfferType,
 } from './content.js';
 
-export const POST_TYPES = ['new_offers', 'deals', 'content', 'blog', 'poll'] as const;
+export const POST_TYPES = ['new_offers', 'deals', 'variety', 'content', 'blog', 'poll'] as const;
 export type PostType = (typeof POST_TYPES)[number];
 
 export interface ScheduleItem {
@@ -33,6 +34,7 @@ export const DEFAULT_SCHEDULE: ScheduleItem[] = [
   { time: '12:30', type: 'deals' },
   // Artigo do blog AutosCar 2x por semana: terça e sexta.
   { time: '18:00', type: 'blog', days: [2, 5] },
+  { time: '19:00', type: 'variety' },
 ];
 
 const DEFAULT_DESCRIPTION = `🚗 Grupo oficial de ofertas da AutosCar (autoscar.com.br)
@@ -317,12 +319,12 @@ async function withWorkingPhoto<T extends { photo: string | null }>(ads: T[], li
   return out;
 }
 
-async function buildOffers(type: 'new_offers' | 'deals', cfg: CommunityConfig): Promise<Built | null> {
+async function buildOffers(type: OfferType, cfg: CommunityConfig): Promise<Built | null> {
   const n = Math.max(1, Math.min(cfg.carsPerPost, 6));
   // Busca candidatos a mais e descarta os que estão sem foto ou com a foto
   // fora do ar: regra do grupo, oferta só com foto.
-  const pick = async (t: 'new_offers' | 'deals') =>
-    withWorkingPhoto(t === 'new_offers' ? await findNewAds(n * 3) : await findDeals(n * 3), n);
+  const find = { new_offers: findNewAds, deals: findDeals, variety: findVariety };
+  const pick = async (t: OfferType) => withWorkingPhoto(await find[t](n * 3), n);
   let ads = await pick(type);
   if (type === 'new_offers' && ads.length === 0) {
     // Dia sem anúncio novo: vira post de oportunidades.
@@ -340,7 +342,7 @@ async function buildOffers(type: 'new_offers' | 'deals', cfg: CommunityConfig): 
   }
   return {
     messages,
-    title: type === 'new_offers' ? 'Novidades do portal' : 'Oportunidades do dia',
+    title: { new_offers: 'Novidades do portal', deals: 'Oportunidades do dia', variety: 'Ofertas variadas' }[type],
     body: intro,
     imageUrl: list[0]?.photo ?? undefined,
     payload: { ads: list.map((a) => ({ id: a.id, title: a.title, price: a.price, url: a.url })), postedAs: type },
@@ -462,7 +464,7 @@ export async function runPost(type: PostType, slotKey: string | null = null): Pr
 
   try {
     let built: Built | null;
-    if (type === 'new_offers' || type === 'deals') built = await buildOffers(type, cfg);
+    if (type === 'new_offers' || type === 'deals' || type === 'variety') built = await buildOffers(type, cfg);
     else if (type === 'blog') built = await buildBlog(cfg);
     else if (type === 'poll') built = await buildPoll(cfg);
     else built = await buildContent(cfg);
