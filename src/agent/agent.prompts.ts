@@ -1,3 +1,4 @@
+import { cleanVehicleUrl } from '../crm/vehicle-url.js';
 import type { AgentContext } from './agent.types.js';
 import prisma from '../db/prisma.js';
 
@@ -270,7 +271,7 @@ export function detectAutoscarUrl(message: string): string | null {
     url = url.replace('http://', 'https://');
   }
 
-  return url;
+  return cleanVehicleUrl(url);
 }
 
 /**

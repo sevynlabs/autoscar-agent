@@ -3,6 +3,8 @@ import { evolutionClient } from '../whatsapp/evolution.client.js';
 import { getEvolutionSender } from '../whatsapp/evolution-sender.js';
 import { getActiveAgent, isVehicleUrl } from '../agent/agent.prompts.js';
 import { getFollowupQueue, getSellerNotificationQueue } from '../queue/queues.js';
+import { cleanVehicleUrl } from './vehicle-url.js';
+import { extractAdId } from '../scraper/scraper.service.js';
 import { CloudApiAdapter } from '../whatsapp/adapters/cloud-api.adapter.js';
 import { SELLER_NOTIFICATION_DELAY_MS, type SellerNotificationJobData } from '../queue/jobs/seller-notification.job.js';
 
@@ -85,6 +87,34 @@ async function resolveStoreSeller(url: string, leadId: string): Promise<SellerCo
   }
 }
 
+const AD_API_URL = 'https://dhqmwf73sb.execute-api.us-east-1.amazonaws.com/prd/advertisement';
+
+/**
+ * Descobre o vendedor de um link só com leitura (GET). Nunca usar
+ * POST /advertisementLeads para consultar: ele registra um lead de verdade.
+ * Devolve null quando o anúncio ou a loja não existe; lança erro se a API falhar.
+ */
+export async function lookupSellerReadOnly(
+  rawUrl: string,
+): Promise<(SellerContact & { companyName?: string | null }) | null> {
+  const url = cleanVehicleUrl(rawUrl);
+  if (extractStoreId(url)) return resolveStoreSeller(url, 'consulta');
+  const adId = extractAdId(url);
+  if (!adId) return null;
+  const res = await fetch(`${AD_API_URL}/${adId}`, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(LEADS_API_TIMEOUT_MS),
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Autoscar API returned ${res.status}`);
+  const { user } = await res.json() as {
+    user?: SellerContact & { companyName?: string; whatsapp?: string };
+  };
+  if (!user) return null;
+  return { ...user, phone: user.phone || user.whatsapp || null };
+}
+
 /**
  * Send lead data to the autoscar leads API and get seller info back.
  */
@@ -99,7 +129,7 @@ async function sendLeadToApi(leadPhone: string, leadName: string, vehicleUrl: st
       body: JSON.stringify({
         leadPhone: leadPhone.replace(/\D/g, ''),
         leadName: sanitizedName || leadName,
-        link: vehicleUrl,
+        link: cleanVehicleUrl(vehicleUrl),
       }),
       signal: AbortSignal.timeout(LEADS_API_TIMEOUT_MS),
     });

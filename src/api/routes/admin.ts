@@ -1,6 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import prisma from '../../db/prisma.js';
-import { resendSellerNotification, resendFailedInPeriod } from '../../crm/seller-notification.service.js';
+import { lookupSellerReadOnly, resendSellerNotification, resendFailedInPeriod } from '../../crm/seller-notification.service.js';
 
 /**
  * Normalize phone to digits only with Brazil country code
@@ -151,23 +151,7 @@ export default async function adminRoutes(fastify: FastifyInstance) {
     }
 
     try {
-      const res = await fetch('https://dhqmwf73sb.execute-api.us-east-1.amazonaws.com/prd/advertisementLeads', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          leadPhone: '5500000000000', // Dummy phone for lookup
-          leadName: 'Consulta',
-          link: url,
-        }),
-        signal: AbortSignal.timeout(10000),
-      });
-
-      if (!res.ok) {
-        return reply.code(res.status).send({ error: 'API returned error', status: res.status });
-      }
-
-      const data = await res.json() as any;
-      const seller = data.customer;
+      const seller = await lookupSellerReadOnly(url);
 
       if (!seller) {
         return { found: false, message: 'No seller found for this vehicle' };
