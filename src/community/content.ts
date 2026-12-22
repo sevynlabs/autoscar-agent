@@ -125,7 +125,20 @@ export function adCaption(ad: AdLike, ctaPhone: string): string {
   return lines.join('\n');
 }
 
-const OFFER_INTROS: Record<'new_offers' | 'deals', string[]> = {
+export type OfferType = 'new_offers' | 'deals' | 'variety';
+
+const OFFER_THEME: Record<OfferType, string> = {
+  new_offers: 'carros que acabaram de ser anunciados',
+  deals: 'carros com os melhores preços / que baixaram de preço',
+  variety: 'carros variados, de modelos e lojas diferentes (não diga que são novidade nem que baixaram de preço)',
+};
+
+const OFFER_INTROS: Record<OfferType, string[]> = {
+  variety: [
+    '🚗 *Tem carro para todo gosto!* Olha essa seleção do portal AutosCar 👇',
+    '🔎 *Modelos e lojas diferentes* para você comparar 👇',
+    '🔥 *Mais ofertas do portal!* Separei estas para você 👇',
+  ],
   new_offers: [
     '🔥 *Acabaram de chegar no portal!* Confira as novidades de hoje na AutosCar 👇',
     '🆕 *Novidades fresquinhas!* Separei os carros que entraram agora no portal 👇',
@@ -138,12 +151,12 @@ const OFFER_INTROS: Record<'new_offers' | 'deals', string[]> = {
   ],
 };
 
-export async function offerIntro(type: 'new_offers' | 'deals', ads: AdLike[], model: string, prompt: string): Promise<string> {
+export async function offerIntro(type: OfferType, ads: AdLike[], model: string, prompt: string): Promise<string> {
   const list = ads.map((a) => `${a.title} ${a.year ?? ''} por ${brl(a.price)}${a.previousPrice ? ` (antes ${brl(a.previousPrice)})` : ''}`).join('; ');
   const ai = await ask(
     model,
     prompt || DEFAULT_AI_PROMPT,
-    `Escreva UMA chamada curta (até 2 linhas) para abrir um post de ${type === 'new_offers' ? 'carros que acabaram de ser anunciados' : 'carros com os melhores preços / que baixaram de preço'} no grupo. Carros: ${list}. Termine com 👇. Não liste os carros, eles vêm em seguida.`,
+    `Escreva UMA chamada curta (até 2 linhas) para abrir um post de ${OFFER_THEME[type]} no grupo. Carros: ${list}. Termine com 👇. Não liste os carros, eles vêm em seguida.`,
     120,
   );
   if (ai) return ai;

@@ -8,7 +8,7 @@ import {
   CalendarClock, Bot, Car, BarChart3, Newspaper, Sparkles, Trash2, Power, ExternalLink, Database,
 } from 'lucide-react';
 
-type PostType = 'new_offers' | 'deals' | 'content' | 'blog' | 'poll';
+type PostType = 'new_offers' | 'deals' | 'variety' | 'content' | 'blog' | 'poll';
 
 interface ScheduleItem { time: string; type: PostType; days?: number[] }
 
@@ -73,6 +73,7 @@ interface Instance { instanceName?: string; name?: string; status?: string; prov
 
 const TYPE_LABEL: Record<string, string> = {
   new_offers: 'Ofertas novas',
+  variety: 'Ofertas variadas',
   deals: 'Mais baratos / baixou o preço',
   content: 'Conteúdo do dia (lançamento, curiosidade, blog, dica)',
   blog: 'Artigo do blog',
@@ -82,7 +83,7 @@ const TYPE_LABEL: Record<string, string> = {
 };
 
 const TYPE_ICON: Record<string, typeof Car> = {
-  new_offers: Car, deals: Car, content: Sparkles, blog: Newspaper, poll: BarChart3, manual: Send, catalog_sync: Database,
+  new_offers: Car, deals: Car, variety: Car, content: Sparkles, blog: Newspaper, poll: BarChart3, manual: Send, catalog_sync: Database,
 };
 
 const STATUS_STYLE: Record<string, string> = {
@@ -366,7 +367,7 @@ export default function GruposPage() {
                   onChange={(e) => set('schedule', form.schedule.map((x, j) => (j === i ? { ...x, time: e.target.value } : x)))} />
                 <select value={s.type} className={inputCls}
                   onChange={(e) => set('schedule', form.schedule.map((x, j) => (j === i ? { ...x, type: e.target.value as PostType } : x)))}>
-                  {(['new_offers', 'deals', 'content', 'blog'] as PostType[]).map((t) => <option key={t} value={t}>{TYPE_LABEL[t]}</option>)}
+                  {(['new_offers', 'deals', 'variety', 'content', 'blog'] as PostType[]).map((t) => <option key={t} value={t}>{TYPE_LABEL[t]}</option>)}
                 </select>
                 <button className={btn} aria-label="Remover horário" onClick={() => set('schedule', form.schedule.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></button>
               </div>
@@ -404,7 +405,7 @@ export default function GruposPage() {
               <div className="flex items-center gap-2"><Send className="h-4 w-4 text-red-600" /><h2 className="font-semibold text-neutral-900 dark:text-white">Publicar agora</h2></div>
               <p className="text-xs text-neutral-500 dark:text-neutral-400">Dispara uma publicação fora da agenda, em todos os grupos.</p>
               <div className="grid sm:grid-cols-2 gap-2">
-                {(['new_offers', 'deals', 'content', 'blog', 'poll'] as PostType[]).map((t) => {
+                {(['new_offers', 'deals', 'variety', 'content', 'blog', 'poll'] as PostType[]).map((t) => {
                   const Icon = TYPE_ICON[t];
                   return (
                     <button key={t} className={btn} disabled={action.isPending || data.groups.length === 0}

@@ -154,10 +154,81 @@ export async function syncCatalog(): Promise<SyncResult> {
 
 const DAY = 24 * 60 * 60 * 1000;
 
+interface Rotatable {
+  id: number;
+  brand: string | null;
+  model: string | null;
+  sellerName: string | null;
+}
+
+const storeKey = (ad: Rotatable) => ad.sellerName?.trim().toLowerCase() || `#${ad.id}`;
+const modelKey = (ad: Rotatable) => `${ad.brand ?? ''} ${ad.model ?? ''}`.trim().toLowerCase() || `#${ad.id}`;
+
+/**
+ * Rodízio: evita repetir loja e modelo no mesmo post e dá a vez à loja que está
+ * há mais tempo sem aparecer no grupo (quem nunca apareceu vem primeiro).
+ * `tiers` são listas em ordem de prioridade; dentro delas, a ordem desempata.
+ */
+export function rotateStores<T extends Rotatable>(
+  tiers: T[][],
+  limit: number,
+  storeLastPosted: Map<string, number>,
+  recentModels: Set<string> = new Set(),
+): T[] {
+  const pool = tiers.flatMap((ads, tier) => ads.map((ad) => ({ ad, tier, store: storeKey(ad), model: modelKey(ad) })));
+  const stores = new Map<string, number>();
+  const models = new Map<string, number>();
+  const out: T[] = [];
+  while (out.length < limit && pool.length) {
+    const rank = (c: (typeof pool)[number]) => [
+      stores.get(c.store) ?? 0,
+      models.get(c.model) ?? 0,
+      c.tier,
+      recentModels.has(c.model) ? 1 : 0,
+      storeLastPosted.get(c.store) ?? 0,
+    ];
+    let best = 0;
+    let bestRank = rank(pool[0]);
+    for (let i = 1; i < pool.length; i++) {
+      const r = rank(pool[i]);
+      const k = r.findIndex((v, x) => v !== bestRank[x]);
+      if (k >= 0 && r[k] < bestRank[k]) {
+        best = i;
+        bestRank = r;
+      }
+    }
+    const [c] = pool.splice(best, 1);
+    out.push(c.ad);
+    stores.set(c.store, (stores.get(c.store) ?? 0) + 1);
+    models.set(c.model, (models.get(c.model) ?? 0) + 1);
+  }
+  return out;
+}
+
+/** Última vez que cada loja apareceu no grupo e modelos postados nos últimos 7 dias. */
+async function rotationState() {
+  const posted = await prisma.catalogAd.findMany({
+    where: { lastPostedAt: { not: null } },
+    select: { id: true, brand: true, model: true, sellerName: true, lastPostedAt: true },
+  });
+  const stores = new Map<string, number>();
+  const recentModels = new Set<string>();
+  for (const ad of posted) {
+    const at = ad.lastPostedAt!.getTime();
+    stores.set(storeKey(ad), Math.max(stores.get(storeKey(ad)) ?? 0, at));
+    if (at >= Date.now() - 7 * DAY) recentModels.add(modelKey(ad));
+  }
+  return { stores, recentModels };
+}
+
+const notRecentlyPosted = () => ({
+  OR: [{ lastPostedAt: null }, { lastPostedAt: { lt: new Date(Date.now() - 14 * DAY) } }],
+});
+
 /** Anúncios que entraram no portal nas últimas `hours` horas e ainda não foram postados. */
 export async function findNewAds(limit: number, hours = 36) {
   const since = new Date(Date.now() - hours * 60 * 60 * 1000);
-  return prisma.catalogAd.findMany({
+  const ads = await prisma.catalogAd.findMany({
     where: {
       active: true,
       lastPostedAt: null,
@@ -165,8 +236,10 @@ export async function findNewAds(limit: number, hours = 36) {
       OR: [{ firstSeenAt: { gte: since } }, { adCreatedAt: { gte: since } }],
     },
     orderBy: { adCreatedAt: 'desc' },
-    take: limit,
+    take: 100,
   });
+  const { stores } = await rotationState();
+  return rotateStores([ads], limit, stores);
 }
 
 /**
@@ -174,31 +247,42 @@ export async function findNewAds(limit: number, hours = 36) {
  * baratos do catálogo que não foram postados nos últimos 14 dias.
  */
 export async function findDeals(limit: number) {
-  const notRecentlyPosted = { OR: [{ lastPostedAt: null }, { lastPostedAt: { lt: new Date(Date.now() - 14 * DAY) } }] };
   const drops = await prisma.catalogAd.findMany({
     where: {
       active: true,
       photo: { not: null },
       priceDroppedAt: { gte: new Date(Date.now() - 3 * DAY) },
-      ...notRecentlyPosted,
+      ...notRecentlyPosted(),
     },
     orderBy: { priceDroppedAt: 'desc' },
-    take: limit,
+    take: 50,
   });
-  if (drops.length >= limit) return drops;
-
   const cheap = await prisma.catalogAd.findMany({
     where: {
       active: true,
       photo: { not: null },
       price: { gte: 10_000 }, // descarta preço simbólico/erro de cadastro
       id: { notIn: drops.map((d) => d.id) },
-      ...notRecentlyPosted,
+      ...notRecentlyPosted(),
     },
     orderBy: { price: 'asc' },
-    take: limit - drops.length,
+    take: 50,
   });
-  return [...drops, ...cheap];
+  const { stores } = await rotationState();
+  return rotateStores([drops, cheap], limit, stores);
+}
+
+/** Ofertas variadas: qualquer carro do catálogo, sorteado, com rodízio de lojas e modelos. */
+export async function findVariety(limit: number) {
+  const ads = await prisma.catalogAd.findMany({
+    where: { active: true, photo: { not: null }, price: { gte: 10_000 }, ...notRecentlyPosted() },
+  });
+  for (let i = ads.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [ads[i], ads[j]] = [ads[j], ads[i]];
+  }
+  const { stores, recentModels } = await rotationState();
+  return rotateStores([ads], limit, stores, recentModels);
 }
 
 /** Modelos mais anunciados — base para a enquete semanal. */
