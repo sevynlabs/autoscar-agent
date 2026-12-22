@@ -128,7 +128,7 @@ export function adCaption(ad: AdLike, ctaPhone: string): string {
 export type OfferType = 'new_offers' | 'deals' | 'variety';
 
 const OFFER_THEME: Record<OfferType, string> = {
-  new_offers: 'carros que acabaram de ser anunciados',
+  new_offers: 'carros anunciados nos últimos dias (não diga que entraram hoje)',
   deals: 'carros com os melhores preços / que baixaram de preço',
   variety: 'carros variados, de modelos e lojas diferentes (não diga que são novidade nem que baixaram de preço)',
 };
@@ -140,9 +140,9 @@ const OFFER_INTROS: Record<OfferType, string[]> = {
     '🔥 *Mais ofertas do portal!* Separei estas para você 👇',
   ],
   new_offers: [
-    '🔥 *Acabaram de chegar no portal!* Confira as novidades de hoje na AutosCar 👇',
-    '🆕 *Novidades fresquinhas!* Separei os carros que entraram agora no portal 👇',
-    '🚘 *Chegou carro novo no pedaço!* Olha só o que entrou hoje na AutosCar 👇',
+    '🔥 *Chegaram há pouco no portal!* Confira as novidades da AutosCar 👇',
+    '🆕 *Novidades da semana!* Separei carros recém-anunciados no portal 👇',
+    '🚘 *Chegou carro novo no pedaço!* Olha só o que entrou esses dias na AutosCar 👇',
   ],
   deals: [
     '💸 *Oportunidades do dia!* Carros com preço lá embaixo no portal AutosCar 👇',
