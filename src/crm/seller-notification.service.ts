@@ -3,6 +3,9 @@ import { evolutionClient } from '../whatsapp/evolution.client.js';
 import { getEvolutionSender } from '../whatsapp/evolution-sender.js';
 import { getActiveAgent, isVehicleUrl } from '../agent/agent.prompts.js';
 import { getFollowupQueue, getSellerNotificationQueue } from '../queue/queues.js';
+import { cleanVehicleUrl, phoneKey, vehicleKey } from './vehicle-url.js';
+import { alreadySentTo, type SentRow } from './seller-dedupe.js';
+import { extractAdId } from '../scraper/scraper.service.js';
 import { CloudApiAdapter } from '../whatsapp/adapters/cloud-api.adapter.js';
 import { SELLER_NOTIFICATION_DELAY_MS, type SellerNotificationJobData } from '../queue/jobs/seller-notification.job.js';
 
@@ -85,6 +88,34 @@ async function resolveStoreSeller(url: string, leadId: string): Promise<SellerCo
   }
 }
 
+const AD_API_URL = 'https://dhqmwf73sb.execute-api.us-east-1.amazonaws.com/prd/advertisement';
+
+/**
+ * Descobre o vendedor de um link só com leitura (GET). Nunca usar
+ * POST /advertisementLeads para consultar: ele registra um lead de verdade.
+ * Devolve null quando o anúncio ou a loja não existe; lança erro se a API falhar.
+ */
+export async function lookupSellerReadOnly(
+  rawUrl: string,
+): Promise<(SellerContact & { companyName?: string | null }) | null> {
+  const url = cleanVehicleUrl(rawUrl);
+  if (extractStoreId(url)) return resolveStoreSeller(url, 'consulta');
+  const adId = extractAdId(url);
+  if (!adId) return null;
+  const res = await fetch(`${AD_API_URL}/${adId}`, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(LEADS_API_TIMEOUT_MS),
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Autoscar API returned ${res.status}`);
+  const { user } = await res.json() as {
+    user?: SellerContact & { companyName?: string; whatsapp?: string };
+  };
+  if (!user) return null;
+  return { ...user, phone: user.phone || user.whatsapp || null };
+}
+
 /**
  * Send lead data to the autoscar leads API and get seller info back.
  */
@@ -99,7 +130,7 @@ async function sendLeadToApi(leadPhone: string, leadName: string, vehicleUrl: st
       body: JSON.stringify({
         leadPhone: leadPhone.replace(/\D/g, ''),
         leadName: sanitizedName || leadName,
-        link: vehicleUrl,
+        link: cleanVehicleUrl(vehicleUrl),
       }),
       signal: AbortSignal.timeout(LEADS_API_TIMEOUT_MS),
     });
@@ -504,16 +535,75 @@ async function deliverToDestination(
   return 'evolution';
 }
 
+interface HistoryRow extends SentRow {
+  sellerName: string | null;
+  sellerPhone: string | null;
+  sellerEmail: string | null;
+}
+
+/** Envios (e falhas) deste telefone, em qualquer lead do CRM, do mais novo ao mais antigo. */
+async function sentHistory(phone: string): Promise<HistoryRow[]> {
+  const tail = (phoneKey(phone) ?? '').slice(-8);
+  if (!tail) return [];
+  return prisma.$queryRaw<HistoryRow[]>`
+    SELECT "leadPhone", "vehicleUrl", "destinationType", status, "sellerName", "sellerPhone", "sellerEmail"
+    FROM "SellerNotificationLog"
+    WHERE right(regexp_replace("leadPhone", '[^0-9]', '', 'g'), 8) = ${tail}
+    ORDER BY "createdAt" DESC
+  `;
+}
+
+export interface NotifyResult {
+  sent: boolean;
+  /** Este telefone já tinha sido enviado com este mesmo veículo. */
+  duplicate?: boolean;
+  reason?: string;
+}
+
+const LOCK_MS = 3 * 60 * 1000;
+
 /**
- * Fire a sellers group notification for a lead and mark sellerNotifiedAt.
- * Now allows multiple notifications — each time the vehicle changes, a new
- * notification is sent to the appropriate seller. The blocking was removed
- * to support leads interested in multiple vehicles from different sellers.
+ * Envia o lead ao vendedor e ao grupo geral, uma única vez por telefone +
+ * veículo. O mesmo telefone só é enviado de novo se o veículo for outro.
+ * A trava no Redis evita dois envios quando a IA e a fila disparam juntas.
  */
 export async function notifySellersGroupForLead(
   leadId: string,
   opts: { reason?: string; force?: boolean } = {},
-): Promise<{ sent: boolean; reason?: string }> {
+): Promise<NotifyResult> {
+  const lead = await prisma.lead.findUnique({
+    where: { id: leadId },
+    select: { phone: true, contactPhone: true, vehicleUrl: true },
+  });
+  if (!lead) return { sent: false, reason: 'lead not found' };
+  const who = phoneKey(lead.contactPhone?.trim() || lead.phone) ?? leadId;
+  const key = `seller-notify-lock:${who}|${vehicleKey(lead.vehicleUrl) ?? 'sem-veiculo'}`;
+
+  let locked = false;
+  const redis = await Promise.race([
+    getSellerNotificationQueue().client.catch(() => null),
+    new Promise<null>((r) => setTimeout(() => r(null), 3000)),
+  ]);
+  if (redis) {
+    try {
+      locked = (await redis.set(key, leadId, 'PX', LOCK_MS, 'NX')) === 'OK';
+      if (!locked) {
+        console.log(JSON.stringify({ level: 'info', msg: '[seller-notify] send already in progress, skipping', leadId }));
+        return { sent: false, reason: 'envio deste lead já está em andamento' };
+      }
+    } catch { /* sem Redis: o histórico ainda barra a repetição */ }
+  }
+  try {
+    return await sendLeadToSellers(leadId, opts);
+  } finally {
+    if (locked && redis) await redis.del(key).catch(() => {});
+  }
+}
+
+async function sendLeadToSellers(
+  leadId: string,
+  opts: { reason?: string; force?: boolean },
+): Promise<NotifyResult> {
   console.log(JSON.stringify({
     level: 'info',
     msg: '[seller-notify] START - notifySellersGroupForLead called',
@@ -542,10 +632,29 @@ export async function notifySellersGroupForLead(
     return { sent: false, reason: 'missing name or phone' };
   }
 
-  // NOTE: Blocking removed. Each vehicle interest generates a notification
-  // to the seller of that vehicle. The same lead can be sent to multiple
-  // sellers if they're interested in vehicles from different stores.
-  // The lastNotifiedVehicleUrl field tracks which URL was last notified.
+  // Regra de repetição: vale para todos os caminhos (IA, fila, envio manual) e
+  // vem antes da API de leads, que registraria o lead de novo.
+  const history = await sentHistory(lead.contactPhone?.trim() || lead.phone);
+  const done = alreadySentTo(
+    history,
+    lead.contactPhone?.trim() || lead.phone,
+    lead.vehicleUrl,
+  );
+  const duplicate = async (): Promise<NotifyResult> => {
+    console.log(JSON.stringify({
+      level: 'info',
+      msg: '[seller-notify] duplicate blocked — same phone and vehicle already sent',
+      leadId,
+      vehicle: vehicleKey(lead.vehicleUrl),
+      reason: opts.reason,
+    }));
+    if (!lead.sellerNotifiedAt) {
+      await prisma.lead.update({ where: { id: leadId }, data: { sellerNotifiedAt: new Date() } });
+    }
+    await getFollowupQueue().remove(`followup-${lead.phone}`).catch(() => {});
+    return { sent: false, duplicate: true, reason: 'lead já enviado para este veículo' };
+  };
+  if (done.group && (done.seller || !isVehicleUrl(lead.vehicleUrl))) return duplicate();
 
   const instance = await prisma.whatsAppInstance.findFirst({
     where: { status: 'connected' },
@@ -578,11 +687,21 @@ export async function notifySellersGroupForLead(
   let vehicleSellerEmail: string | null = null;
 
   if (hasValidVehicleUrl && lead.name?.trim() && leadPhone) {
-    const apiResult = await sendLeadToApi(leadPhone, lead.name, lead.vehicleUrl!);
-    let customer: SellerContact | null =
-      apiResult?.customer && (apiResult.customer.phone || apiResult.customer.email)
-        ? apiResult.customer
-        : null;
+    // Nova tentativa após falha: o vendedor já é conhecido e o lead já está na
+    // API, então não registra de novo.
+    const known = history.find((r) =>
+      phoneKey(r.leadPhone) === phoneKey(leadPhone) &&
+      vehicleKey(r.vehicleUrl) === vehicleKey(lead.vehicleUrl) &&
+      (r.sellerPhone || r.sellerEmail));
+    let customer: SellerContact | null = known
+      ? { name: known.sellerName, phone: known.sellerPhone, email: known.sellerEmail }
+      : null;
+    if (!customer) {
+      const apiResult = await sendLeadToApi(leadPhone, lead.name, lead.vehicleUrl!);
+      if (apiResult?.customer && (apiResult.customer.phone || apiResult.customer.email)) {
+        customer = apiResult.customer;
+      }
+    }
     // Store-page leads (/loja/...) have no ad, so the leads API returns no
     // customer. Resolve the store itself so the lead goes to that store
     // instead of only the generic default group.
@@ -685,9 +804,12 @@ export async function notifySellersGroupForLead(
   // seller could not be resolved. That fallback can send Rigonato leads to
   // whichever store happens to be configured as the global default (e.g. Saga).
   const destinations = Array.from(new Set(
-    [sellerDestination, DEFAULT_SELLERS_GROUP_JID]
-      .filter((d): d is string => !!d),
+    [
+      done.seller ? null : sellerDestination,
+      done.group ? null : DEFAULT_SELLERS_GROUP_JID,
+    ].filter((d): d is string => !!d),
   ));
+  if (destinations.length === 0) return duplicate();
 
   console.log(JSON.stringify({
     level: 'info',
@@ -696,15 +818,6 @@ export async function notifySellersGroupForLead(
     destinations,
     count: destinations.length,
   }));
-
-  if (destinations.length === 0) {
-    console.log(JSON.stringify({
-      level: 'warn',
-      msg: '[seller-notify] NO DESTINATIONS - check agent config and env vars',
-      leadId,
-    }));
-    return { sent: false, reason: 'no sellers destination configured' };
-  }
 
   const summary = await buildLeadSummary(leadId, vehicleSellerName);
 
@@ -837,11 +950,12 @@ export async function resendSellerNotification(
   }
   if (!log.leadId) return { sent: false, error: 'Envio sem lead associado', status: 400 };
 
-  const alreadySent = await prisma.sellerNotificationLog.findFirst({
-    where: { leadId: log.leadId, destination: log.destination, status: 'sent', createdAt: { gt: log.createdAt } },
-    select: { id: true },
-  });
-  if (alreadySent) return { sent: false, error: 'Este lead já foi reenviado para esse destino', status: 409 };
+  const done = log.leadPhone
+    ? alreadySentTo(await sentHistory(log.leadPhone), log.leadPhone, log.vehicleUrl)
+    : { seller: false, group: false };
+  if (log.destinationType === 'default_group' ? done.group : done.seller) {
+    return { sent: false, error: 'Este lead já foi enviado para esse destino com o mesmo veículo', status: 409 };
+  }
 
   const lead = await prisma.lead.findUnique({ where: { id: log.leadId } });
   if (!lead) return { sent: false, error: 'Lead não encontrado', status: 404 };

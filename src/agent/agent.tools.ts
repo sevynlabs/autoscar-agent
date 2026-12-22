@@ -110,7 +110,7 @@ export const AGENT_TOOLS: ChatCompletionTool[] = [
     type: 'function',
     function: {
       name: 'notify_sellers_group',
-      description: 'Envia resumo do lead qualificado para grupo de vendedores',
+      description: 'Envia o lead qualificado ao vendedor. Use UMA vez por veiculo; so chame de novo se o lead trocar de veiculo',
       parameters: {
         type: 'object',
         properties: {
@@ -306,6 +306,10 @@ export async function executeToolCall(
         reason: 'Notificação disparada pelo agente',
         force: true,
       });
+      // Para a IA, "já enviado" é sucesso: não deve tentar de novo.
+      if (result.duplicate) {
+        return { sent: true, already_sent: true, message: 'O vendedor ja recebeu este lead com este veiculo. Nao chame de novo, a menos que o lead troque de veiculo.' };
+      }
       return result;
     }
 

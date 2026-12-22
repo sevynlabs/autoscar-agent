@@ -1,6 +1,7 @@
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import prisma from '../db/prisma.js';
 import { getDefaultPipeline, getStageByName } from '../crm/pipeline.service.js';
+import { vehicleKey } from '../crm/vehicle-url.js';
 
 export async function loadOrCreateConversation(
   phoneNumber: string,
@@ -12,10 +13,15 @@ export async function loadOrCreateConversation(
 
   // If vehicleUrl provided, look for lead with same phone + same vehicle
   if (vehicleUrl) {
-    lead = await prisma.lead.findFirst({
-      where: { phone: phoneNumber, vehicleUrl },
-      include: { stage: true },
-    });
+    // (compara o carro, não o texto do link: curto e longo são o mesmo anúncio)
+    const sameVehicle = (await prisma.lead.findMany({
+      where: { phone: phoneNumber, vehicleUrl: { not: null } },
+      select: { id: true, vehicleUrl: true },
+      orderBy: { createdAt: 'desc' },
+    })).find((l) => vehicleKey(l.vehicleUrl) === vehicleKey(vehicleUrl));
+    lead = sameVehicle
+      ? await prisma.lead.findUnique({ where: { id: sameVehicle.id }, include: { stage: true } })
+      : null;
 
     if (!lead) {
       // Check if there's a lead with same phone but NO vehicle yet (new lead in progress)

@@ -2,12 +2,14 @@ import prisma from '../db/prisma.js';
 import { getDefaultPipeline, getStageByName } from './pipeline.service.js';
 import { emitLeadCreated, emitLeadUpdated, emitLeadMoved } from '../realtime/emitter.js';
 import { fireWebhooks } from '../webhooks/webhook.service.js';
+import { cleanVehicleUrl, vehicleKey } from './vehicle-url.js';
 
 export async function upsertLead(data: {
   phone: string;
   name?: string;
   vehicleUrl?: string;
 }) {
+  if (data.vehicleUrl) data = { ...data, vehicleUrl: cleanVehicleUrl(data.vehicleUrl) };
   const pipeline = await getDefaultPipeline();
   const novoStage = await getStageByName(pipeline.id, 'Novo');
 
@@ -50,6 +52,7 @@ export async function updateLead(
     vehicleUrl?: string;
   },
 ) {
+  if (data.vehicleUrl) data = { ...data, vehicleUrl: cleanVehicleUrl(data.vehicleUrl) };
   // If vehicleUrl is being updated, check if it's different from the current one.
   // If so, reset sellerNotifiedAt to allow a new notification to the seller of the new vehicle.
   let finalData: typeof data & { sellerNotifiedAt?: null } = { ...data };
@@ -61,7 +64,8 @@ export async function updateLead(
     });
 
     // If vehicle URL changed, reset notification status to allow new notification
-    if (currentLead && currentLead.vehicleUrl !== data.vehicleUrl) {
+    // (o mesmo carro com o link escrito de outro jeito não conta como troca)
+    if (currentLead && vehicleKey(currentLead.vehicleUrl) !== vehicleKey(data.vehicleUrl)) {
       finalData.sellerNotifiedAt = null;
       console.log(JSON.stringify({
         level: 'info',
