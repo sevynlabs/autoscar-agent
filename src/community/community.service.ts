@@ -5,7 +5,8 @@ import type { CommunityConfig, CommunityGroup, Prisma } from '@prisma/client';
 import prisma from '../db/prisma.js';
 import { evolutionClient } from '../whatsapp/evolution.client.js';
 import { getEvolutionSender } from '../whatsapp/evolution-sender.js';
-import { composePost, findDeals, findNewAds, findVariety, popularModels, publishable, syncCatalog } from './catalog.js';
+import { composePost, findDeals, findNewAds, findRequested, findVariety, popularModels, publishable, syncCatalog } from './catalog.js';
+import { cleanOption, interleave, pollOffersIntro, shareSlots, votedOptions } from './poll-offers.js';
 import {
   DEFAULT_AI_PROMPT,
   adCaption,
@@ -402,25 +403,103 @@ export async function pollResults(postId: string): Promise<{ voters: number; cou
   return { voters, counts: total };
 }
 
+/** Carros por rodada da enquete. */
+const POLL_CARS = 6;
+const POLL_WAIT_MS = 24 * 3600_000;
+const POLL_GIVE_UP_MS = 72 * 3600_000;
+const pollSlot = (pollId: string) => `enquete ${pollId}`;
+
+/**
+ * Enquetes que fecharam 24 horas e ainda não viraram ofertas. Sem nenhum voto
+ * (ou sem conseguir ler), tenta de novo na próxima chamada, por até 72 horas.
+ */
+export async function runDuePollOffers(): Promise<void> {
+  const due = await prisma.communityPost.findMany({
+    where: {
+      type: 'poll',
+      status: { in: ['sent', 'partial'] },
+      createdAt: { gte: new Date(Date.now() - POLL_GIVE_UP_MS), lte: new Date(Date.now() - POLL_WAIT_MS) },
+    },
+    orderBy: { createdAt: 'asc' },
+  });
+  for (const poll of due) {
+    if (await prisma.communityPost.findUnique({ where: { slotKey: pollSlot(poll.id) } })) continue;
+    const r = await pollResults(poll.id);
+    if (!r || votedOptions(r.counts).length === 0) continue;
+    await publish('poll_offers', pollSlot(poll.id), (cfg) => buildPollOffers(poll.id, r, cfg));
+  }
+}
+
+async function buildPollOffers(
+  pollId: string,
+  result: { voters: number; counts: Record<string, number> },
+  cfg: CommunityConfig,
+): Promise<Built | null> {
+  // Só divide a rodada entre os votados que têm carro no portal.
+  const available: { option: string; votes: number; found: Awaited<ReturnType<typeof findRequested>> }[] = [];
+  for (const v of votedOptions(result.counts)) {
+    const found = await findRequested(v.option, POLL_CARS * 4);
+    if (found.home.length + found.away.length > 0) available.push({ ...v, found });
+  }
+  const slots = shareSlots(available.map((a) => a.votes), POLL_CARS);
+  const usedYears = new Set<string>();
+  const lists = [];
+  for (const [i, { option, found }] of available.entries()) {
+    // Primeiro anos ainda não usados na rodada; se faltar carro, completa com qualquer ano.
+    const picked: Awaited<ReturnType<typeof findRequested>>['home'] = [];
+    for (const varied of [true, false]) {
+      const left = { home: found.home.filter((a) => !picked.includes(a)), away: found.away.filter((a) => !picked.includes(a)) };
+      const more = await composePost(left, slots[i] - picked.length, async (ad) => {
+        const year = (ad.year ?? '').slice(0, 4);
+        if (varied && usedYears.has(year)) return false;
+        if (!(await hasWorkingPhoto(ad))) return false;
+        usedYears.add(year);
+        return true;
+      });
+      picked.push(...more);
+    }
+    if (picked.length) lists.push({ option, picked });
+  }
+  const ads = interleave(lists.map((l) => l.picked)).map(toAdLike);
+  if (ads.length === 0) return null;
+
+  const intro = pollOffersIntro(lists.map((l) => l.option));
+  return {
+    messages: [
+      { kind: 'text', text: intro },
+      ...ads.map((ad): Message => ({ kind: 'image', url: ad.photo as string, caption: adCaption(ad, cfg.ctaPhone) })),
+    ],
+    title: 'Mais votados da enquete',
+    body: intro,
+    imageUrl: ads[0].photo ?? undefined,
+    payload: { ads: ads.map((a) => ({ id: a.id, title: a.title, price: a.price, url: a.url })), pollId, voters: result.voters, counts: result.counts },
+    adIds: ads.map((a) => a.id),
+  };
+}
+
 async function buildPoll(cfg: CommunityConfig): Promise<Built> {
   const previous = await prisma.communityPost.findMany({
     where: { type: 'poll', status: { in: ['sent', 'partial'] } },
     orderBy: { createdAt: 'desc' },
     take: 4,
   });
-  const recentOptions = previous.flatMap((p) => ((p.payload as any)?.options ?? []) as string[]);
+  const recentOptions = previous.flatMap((p) => ((p.payload as any)?.options ?? []) as string[]).map(cleanOption);
   const messages: Message[] = [];
   let lastResult: Record<string, unknown> | null = null;
 
-  // Resultado da semana passada + carros do vencedor no portal.
-  if (previous[0]) {
+  // Resultado da semana passada + carros do vencedor no portal, só quando a
+  // rodada das 24 horas não saiu (senão o grupo veria o mesmo duas vezes).
+  const followed =
+    previous[0] &&
+    (await prisma.communityPost.findFirst({ where: { slotKey: pollSlot(previous[0].id), status: { in: ['sent', 'partial'] } } }));
+  if (previous[0] && !followed) {
     const r = await pollResults(previous[0].id);
     if (r && r.voters > 0) {
       const ranking = Object.entries(r.counts).sort((a, b) => b[1] - a[1]);
-      const [winner] = ranking[0];
+      const winner = cleanOption(ranking[0][0]);
       lastResult = { pollId: previous[0].id, voters: r.voters, counts: r.counts, winner };
       const header = `📊 *Resultado da enquete da semana passada*\n\n${ranking
-        .map(([o, c], i) => `${i === 0 ? '🏆' : '▫️'} ${o}: ${c} voto${c === 1 ? '' : 's'}`)
+        .map(([o, c], i) => `${i === 0 ? '🏆' : '▫️'} ${cleanOption(o)}: ${c} voto${c === 1 ? '' : 's'}`)
         .join('\n')}`;
       const modelName = winner.split(/\s+/).slice(1).join(' ') || winner;
       const found = await prisma.catalogAd.findMany({
@@ -460,6 +539,19 @@ async function buildPoll(cfg: CommunityConfig): Promise<Built> {
  * horário mesmo com o worker reiniciando; posts manuais não têm slotKey.
  */
 export async function runPost(type: PostType, slotKey: string | null = null): Promise<string | null> {
+  return publish(type, slotKey, (cfg) => {
+    if (type === 'new_offers' || type === 'deals' || type === 'variety') return buildOffers(type, cfg);
+    if (type === 'blog') return buildBlog(cfg);
+    if (type === 'poll') return buildPoll(cfg);
+    return buildContent(cfg);
+  });
+}
+
+async function publish(
+  type: PostType | 'poll_offers',
+  slotKey: string | null,
+  build: (cfg: CommunityConfig) => Promise<Built | null>,
+): Promise<string | null> {
   const cfg = await getConfig();
   let post;
   try {
@@ -469,12 +561,7 @@ export async function runPost(type: PostType, slotKey: string | null = null): Pr
   }
 
   try {
-    let built: Built | null;
-    if (type === 'new_offers' || type === 'deals' || type === 'variety') built = await buildOffers(type, cfg);
-    else if (type === 'blog') built = await buildBlog(cfg);
-    else if (type === 'poll') built = await buildPoll(cfg);
-    else built = await buildContent(cfg);
-
+    const built = await build(cfg);
     if (!built) {
       await prisma.communityPost.update({
         where: { id: post.id },

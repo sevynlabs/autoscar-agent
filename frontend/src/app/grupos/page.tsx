@@ -78,12 +78,13 @@ const TYPE_LABEL: Record<string, string> = {
   content: 'Conteúdo do dia (lançamento, curiosidade, blog, dica)',
   blog: 'Artigo do blog',
   poll: 'Enquete da semana',
+  poll_offers: 'Mais votados da enquete',
   manual: 'Mensagem manual',
   catalog_sync: 'Sincronização do catálogo',
 };
 
 const TYPE_ICON: Record<string, typeof Car> = {
-  new_offers: Car, deals: Car, variety: Car, content: Sparkles, blog: Newspaper, poll: BarChart3, manual: Send, catalog_sync: Database,
+  new_offers: Car, deals: Car, variety: Car, content: Sparkles, blog: Newspaper, poll: BarChart3, poll_offers: Car, manual: Send, catalog_sync: Database,
 };
 
 const STATUS_STYLE: Record<string, string> = {
@@ -394,6 +395,7 @@ export default function GruposPage() {
                 <input type="number" min={1} max={6} value={form.carsPerPost} onChange={(e) => set('carsPerPost', Number(e.target.value))} className={inputCls} />
               </div>
             </div>
+            <p className="text-xs text-neutral-500 dark:text-neutral-400">24 horas depois da enquete, o grupo recebe carros dos modelos mais votados (entre 8h e 21h).</p>
             <button className={btnPrimary} disabled={save.isPending}
               onClick={() => save.mutate({ schedule: form.schedule, pollDay: form.pollDay, pollTime: form.pollTime, catalogSyncTime: form.catalogSyncTime, carsPerPost: form.carsPerPost })}>
               {save.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Salvar agenda

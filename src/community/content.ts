@@ -3,6 +3,7 @@
 // grupos não pararem quando a OpenAI falhar (ex.: créditos esgotados).
 import OpenAI from 'openai';
 import prisma from '../db/prisma.js';
+import { cleanOption } from './poll-offers.js';
 
 let openai: OpenAI | null = null;
 function client(): OpenAI | null {
@@ -436,7 +437,7 @@ Responda só com as 5 opções, uma por linha, sem numeração.`,
   );
   let options = (ai ?? '')
     .split('\n')
-    .map((l) => l.replace(/^[\s\-*\d.)]+/, '').trim())
+    .map((l) => cleanOption(l.replace(/^[\s\-*\d.)]+/, '')))
     .filter((l) => l.length > 1 && l.length <= 40 && !recent.has(l.toLowerCase()));
   options = [...new Set(options)].slice(0, 5);
 
