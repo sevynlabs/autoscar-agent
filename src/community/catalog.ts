@@ -3,6 +3,7 @@
 // (sem ele, cada chamada vem embaralhada e a paginação repete/perde anúncios).
 import type { Prisma } from '@prisma/client';
 import prisma from '../db/prisma.js';
+import { matchModels } from './poll-offers.js';
 
 const API_BASE = 'https://dhqmwf73sb.execute-api.us-east-1.amazonaws.com/prd';
 // As fotos dos anúncios (images/users/...) ficam no bucket autoscar-assets-prd;
@@ -357,6 +358,28 @@ export async function findVariety(limit: number) {
   return byCity(limit, async (city) => {
     const ads = await prisma.catalogAd.findMany({
       where: { ...publishable(), ...city, price: { gte: 10_000 }, ...notRecentlyPosted() },
+    });
+    for (let i = ads.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [ads[i], ads[j]] = [ads[j], ads[i]];
+    }
+    return [ads];
+  });
+}
+
+/** Carros de um modelo pedido na enquete ("Jeep Compass"), com o mesmo rodízio das outras rodadas. */
+export async function findRequested(option: string, limit: number) {
+  const models = await prisma.catalogAd.groupBy({ by: ['brand', 'model'], where: { ...publishable(), model: { not: null } } });
+  const wanted = matchModels(option, models);
+  if (wanted.length === 0) return { home: [], away: [] };
+  return byCity(limit, async (city) => {
+    const ads = await prisma.catalogAd.findMany({
+      where: {
+        ...publishable(),
+        ...city,
+        price: { gte: 10_000 },
+        AND: [{ OR: wanted.map((m) => ({ brand: m.brand, model: m.model })) }, notRecentlyPosted()],
+      },
     });
     for (let i = ads.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));

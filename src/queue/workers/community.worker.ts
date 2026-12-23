@@ -8,6 +8,7 @@ import {
   checkCapacity,
   getConfig,
   runCatalogSync,
+  runDuePollOffers,
   runPost,
   scheduleOf,
   sendManual,
@@ -72,6 +73,13 @@ async function tick() {
 
   if (now.weekday === cfg.pollDay && isDue(cfg.pollTime, now.minutes)) {
     await runPost('poll', `${now.date} ${cfg.pollTime} poll`);
+  }
+
+  // Carros mais votados 24 horas depois da enquete, só das 8h às 21h.
+  if (now.minutes >= 8 * 60 && now.minutes < 21 * 60 && now.minutes % 5 === 0) {
+    await runDuePollOffers().catch((err) =>
+      console.log(JSON.stringify({ level: 'warn', msg: '[community] ofertas da enquete falharam', error: (err as Error).message })),
+    );
   }
 
   for (const item of scheduleOf(cfg)) {
