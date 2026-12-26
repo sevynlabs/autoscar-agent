@@ -279,16 +279,29 @@ export default async function adminRoutes(fastify: FastifyInstance) {
         error: string | null;
         reason: string | null;
         createdAt: Date;
+        apiStatus: string | null;
+        apiLeadId: string | null;
+        apiError: string | null;
       }>>`
-        SELECT id, "leadId", "leadName", "leadPhone", "vehicleUrl",
-               "sellerName", "sellerPhone", "sellerEmail", "groupName",
-               destination, "destinationType", channel, status, error, reason,
-               "createdAt"
-        FROM "SellerNotificationLog"
-        WHERE "destinationType" NOT IN ('default_group', 'unknown')
-          AND (("createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Sao_Paulo') >= ${from}::date
-          AND (("createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Sao_Paulo') < (${to}::date + 1)
-        ORDER BY "createdAt" DESC
+        SELECT n.id, n."leadId", n."leadName", n."leadPhone", n."vehicleUrl",
+               n."sellerName", n."sellerPhone", n."sellerEmail", n."groupName",
+               n.destination, n."destinationType", n.channel, n.status, n.error, n.reason,
+               n."createdAt",
+               a.status AS "apiStatus", a."apiLeadId", a.error AS "apiError"
+        FROM "SellerNotificationLog" n
+        LEFT JOIN LATERAL (
+          SELECT l.status, l."apiLeadId", l.error
+          FROM "LeadApiLog" l
+          WHERE l."leadId" = n."leadId"
+            AND l."vehicleUrl" = n."vehicleUrl"
+            AND l."createdAt" <= n."createdAt"
+          ORDER BY l."createdAt" DESC
+          LIMIT 1
+        ) a ON true
+        WHERE n."destinationType" NOT IN ('default_group', 'unknown')
+          AND ((n."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Sao_Paulo') >= ${from}::date
+          AND ((n."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Sao_Paulo') < (${to}::date + 1)
+        ORDER BY n."createdAt" DESC
         LIMIT ${LIMIT + 1}
       `;
 
@@ -297,6 +310,40 @@ export default async function adminRoutes(fastify: FastifyInstance) {
         to,
         truncated: rows.length > LIMIT,
         notifications: rows.slice(0, LIMIT),
+      };
+    },
+  );
+
+  // GET /admin/lead-api-logs?from=YYYY-MM-DD&to=YYYY-MM-DD
+  // Resposta da API da AutosCar por lead: totais do período e a lista do que
+  // não foi confirmado (inclui leads sem vendedor, que não saem no relatório).
+  fastify.get<{ Querystring: { from?: string; to?: string } }>(
+    '/admin/lead-api-logs',
+    async (request, reply) => {
+      const { from, to } = request.query;
+      const isDate = (d?: string) => !!d && /^\d{4}-\d{2}-\d{2}$/.test(d);
+      if (!isDate(from) || !isDate(to)) {
+        return reply.code(400).send({ error: 'from and to are required (YYYY-MM-DD)' });
+      }
+      const start = new Date(`${from}T00:00:00-03:00`);
+      const end = new Date(new Date(`${to}T00:00:00-03:00`).getTime() + 86_400_000);
+      const createdAt = { gte: start, lt: end };
+      const [groups, problems] = await Promise.all([
+        prisma.leadApiLog.groupBy({ by: ['status'], where: { createdAt }, _count: { _all: true } }),
+        prisma.leadApiLog.findMany({
+          where: { createdAt, status: { not: 'registered' } },
+          orderBy: { createdAt: 'desc' },
+          take: 200,
+        }),
+      ]);
+      const count = (s: string) => groups.find((g) => g.status === s)?._count._all ?? 0;
+      return {
+        from,
+        to,
+        registered: count('registered'),
+        unconfirmed: count('unconfirmed'),
+        failed: count('failed'),
+        problems,
       };
     },
   );

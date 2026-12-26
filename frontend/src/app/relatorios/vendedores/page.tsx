@@ -24,6 +24,24 @@ interface NotificationRow {
   error: string | null;
   reason: string | null;
   createdAt: string;
+  apiStatus: string | null;
+  apiLeadId: string | null;
+  apiError: string | null;
+}
+
+interface LeadApiSummary {
+  registered: number;
+  unconfirmed: number;
+  failed: number;
+  problems: {
+    id: string;
+    leadName: string | null;
+    leadPhone: string | null;
+    vehicleUrl: string | null;
+    status: string;
+    error: string | null;
+    createdAt: string;
+  }[];
 }
 
 interface NotificationsResponse {
@@ -78,6 +96,14 @@ function channelLabel(r: NotificationRow): string {
   return 'Telefone';
 }
 
+// Leads enviados antes deste registro existir não têm resposta guardada.
+function apiLabel(status: string | null): { text: string; className: string } {
+  if (status === 'registered') return { text: 'Entrou', className: 'text-green-600 dark:text-green-400' };
+  if (status === 'unconfirmed') return { text: 'Sem confirmação', className: 'text-amber-600 dark:text-amber-400' };
+  if (status === 'failed') return { text: 'Falhou', className: 'text-red-600 dark:text-red-400' };
+  return { text: 'Sem registro', className: 'text-neutral-400' };
+}
+
 function csvCell(v: string | number | null | undefined): string {
   const s = v == null ? '' : String(v);
   return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -95,6 +121,12 @@ export default function SellerReportPage() {
   const { data, isLoading, error } = useQuery<NotificationsResponse>({
     queryKey: ['seller-notifications', from, to],
     queryFn: () => api.get(`/admin/seller-notifications?from=${from}&to=${to}`),
+    enabled: validRange,
+  });
+
+  const { data: apiLog, error: apiLogError } = useQuery<LeadApiSummary>({
+    queryKey: ['lead-api-logs', from, to],
+    queryFn: () => api.get(`/admin/lead-api-logs?from=${from}&to=${to}`),
     enabled: validRange,
   });
 
@@ -205,10 +237,11 @@ export default function SellerReportPage() {
   }, [filtered, resolvedIds]);
 
   const exportCsv = () => {
-    const header = ['Data/hora', 'Vendedor', 'E-mail vendedor', 'Telefone vendedor', 'Grupo', 'Lead', 'Telefone lead', 'Veículo', 'Canal', 'Status', 'Erro'];
+    const header = ['Data/hora', 'Vendedor', 'E-mail vendedor', 'Telefone vendedor', 'Grupo', 'Lead', 'Telefone lead', 'Veículo', 'Canal', 'Status', 'Erro', 'API AutosCar', 'Nº na API', 'Erro da API'];
     const lines = exportSellers.flatMap(s => s.rows).map(r => [
       formatDateTime(r.createdAt), r.sellerName, r.sellerEmail, r.sellerPhone, r.groupName,
       r.leadName, r.leadPhone, r.vehicleUrl, channelLabel(r), r.status === 'sent' ? 'Enviado' : 'Falhou', r.error,
+      apiLabel(r.apiStatus).text, r.apiLeadId, r.apiError,
     ].map(csvCell).join(';'));
     // BOM so Excel opens UTF-8 accents correctly
     const blob = new Blob(['﻿' + [header.join(';'), ...lines].join('\n')], { type: 'text/csv;charset=utf-8' });
@@ -312,6 +345,55 @@ export default function SellerReportPage() {
         })}
       </div>
 
+      {/* API da AutosCar */}
+      {validRange && (
+        <div className="bg-white dark:bg-[#141414] rounded-xl border border-neutral-200 dark:border-white/[0.06] shadow-sm p-4 space-y-3">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
+            <h2 className="font-semibold text-neutral-900 dark:text-white">API da AutosCar</h2>
+            {apiLogError ? (
+              <span className="text-red-600 dark:text-red-400">Erro ao carregar: {(apiLogError as Error).message}</span>
+            ) : !apiLog ? (
+              <span className="text-neutral-400">Carregando...</span>
+            ) : (
+              <>
+                <span className="text-green-600 dark:text-green-400">Entraram: {apiLog.registered.toLocaleString('pt-BR')}</span>
+                <span className="text-amber-600 dark:text-amber-400">Sem confirmação: {apiLog.unconfirmed.toLocaleString('pt-BR')}</span>
+                <span className="text-red-600 dark:text-red-400">Falharam: {apiLog.failed.toLocaleString('pt-BR')}</span>
+                <span className="text-xs text-neutral-500 dark:text-neutral-400">Todos os vendedores, desde que o registro foi ativado</span>
+              </>
+            )}
+          </div>
+          {!!apiLog?.problems.length && (
+            <div className="overflow-auto max-h-64">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="text-left text-neutral-500 dark:text-neutral-400">
+                    <th className="py-2 pr-4 font-medium">Data/hora</th>
+                    <th className="py-2 pr-4 font-medium">Lead</th>
+                    <th className="py-2 pr-4 font-medium">Telefone</th>
+                    <th className="py-2 pr-4 font-medium">Link</th>
+                    <th className="py-2 font-medium">Resultado</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {apiLog.problems.map(p => (
+                    <tr key={p.id} className="border-t border-neutral-200/70 dark:border-white/[0.04] text-neutral-700 dark:text-neutral-300">
+                      <td className="py-2 pr-4 whitespace-nowrap">{formatDateTime(p.createdAt)}</td>
+                      <td className="py-2 pr-4">{p.leadName || '—'}</td>
+                      <td className="py-2 pr-4 whitespace-nowrap">{formatPhone(p.leadPhone)}</td>
+                      <td className="py-2 pr-4 max-w-[260px] truncate">{p.vehicleUrl?.replace(/^https?:\/\/(www\.)?/, '') || '—'}</td>
+                      <td className={`py-2 ${apiLabel(p.status).className}`} title={p.error ?? undefined}>
+                        {apiLabel(p.status).text}{p.error ? ` — ${p.error.slice(0, 80)}` : ''}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Seller table */}
       <div className="bg-white dark:bg-[#141414] rounded-xl border border-neutral-200 dark:border-white/[0.06] shadow-sm overflow-hidden">
         <div className="p-4 border-b border-neutral-200 dark:border-white/[0.06] flex items-center gap-2">
@@ -382,6 +464,7 @@ export default function SellerReportPage() {
                                   <th className="py-2 pr-4 font-medium">Telefone</th>
                                   <th className="py-2 pr-4 font-medium">Veículo</th>
                                   <th className="py-2 pr-4 font-medium">Canal</th>
+                                  <th className="py-2 pr-4 font-medium">API AutosCar</th>
                                   <th className="py-2 font-medium">Status</th>
                                 </tr>
                               </thead>
@@ -398,6 +481,9 @@ export default function SellerReportPage() {
                                         : '—'}
                                     </td>
                                     <td className="py-2 pr-4 whitespace-nowrap">{channelLabel(r)}</td>
+                                    <td className={`py-2 pr-4 whitespace-nowrap ${apiLabel(r.apiStatus).className}`} title={r.apiError ?? undefined}>
+                                      {apiLabel(r.apiStatus).text}{r.apiLeadId ? ` (nº ${r.apiLeadId})` : ''}
+                                    </td>
                                     <td className="py-2" title={r.error ?? undefined}>
                                       {r.status === 'sent'
                                         ? <span className="text-green-600 dark:text-green-400">Enviado{r.reason === 'resend' ? ' (reenvio)' : ''}</span>
