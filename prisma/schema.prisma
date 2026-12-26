@@ -98,6 +98,7 @@ model Lead {
   conversation     Conversation?
   notes            LeadNote[]
   sellerNotifications SellerNotificationLog[]
+  apiLogs             LeadApiLog[]
   tenantId      String?
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
@@ -266,6 +267,25 @@ model SellerNotificationLog {
   @@index([createdAt])
   @@index([leadId])
   @@index([sellerName])
+}
+
+// Uma linha por chamada à API de leads da AutosCar (POST /advertisementLeads).
+model LeadApiLog {
+  id         String   @id @default(cuid())
+  leadId     String?
+  lead       Lead?    @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  leadName   String?
+  leadPhone  String?
+  vehicleUrl String?
+  status     String // "registered" | "unconfirmed" | "failed"
+  httpStatus Int?
+  apiLeadId  String? // Número do lead devolvido pela API
+  sellerName String?
+  error      String?  @db.Text
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([leadId])
 }
 
 // ---------------------------------------------------------------------------

@@ -5,27 +5,13 @@ import { getActiveAgent, isVehicleUrl } from '../agent/agent.prompts.js';
 import { getFollowupQueue, getSellerNotificationQueue } from '../queue/queues.js';
 import { cleanVehicleUrl, phoneKey, vehicleKey } from './vehicle-url.js';
 import { alreadySentTo, type SentRow } from './seller-dedupe.js';
+import { sendLeadToApi, type LeadsApiResponse } from './leads-api.js';
 import { extractAdId } from '../scraper/scraper.service.js';
 import { CloudApiAdapter } from '../whatsapp/adapters/cloud-api.adapter.js';
 import { SELLER_NOTIFICATION_DELAY_MS, type SellerNotificationJobData } from '../queue/jobs/seller-notification.job.js';
 
-const LEADS_API_URL = 'https://dhqmwf73sb.execute-api.us-east-1.amazonaws.com/prd/advertisementLeads';
 const LEADS_API_TIMEOUT_MS = 10000;
 const DEFAULT_SELLERS_GROUP_JID = '120363407856533645@g.us';
-
-interface LeadsApiResponse {
-  customer: {
-    name: string;
-    phone: string;
-    email: string;
-    fantasyName: string;
-    companyName: string;
-  };
-  lead: {
-    id: number;
-    advertisementId: number;
-  };
-}
 
 /** Seller contact fields shared by the leads API and the store lookup. */
 interface SellerContact {
@@ -116,50 +102,44 @@ export async function lookupSellerReadOnly(
   return { ...user, phone: user.phone || user.whatsapp || null };
 }
 
-/**
- * Send lead data to the autoscar leads API and get seller info back.
- */
-async function sendLeadToApi(leadPhone: string, leadName: string, vehicleUrl: string): Promise<LeadsApiResponse | null> {
+/** Registra o lead na API da AutosCar e guarda a resposta em LeadApiLog. */
+async function registerLeadInApi(
+  leadId: string,
+  leadPhone: string,
+  leadName: string,
+  vehicleUrl: string,
+): Promise<LeadsApiResponse | null> {
+  const result = await sendLeadToApi(leadPhone, leadName, vehicleUrl);
+  const sellerName = result.data?.customer?.fantasyName?.trim() || result.data?.customer?.name?.trim() || null;
+  console.log(JSON.stringify({
+    level: result.status === 'registered' ? 'info' : 'warn',
+    msg: '[seller-notify] leads API result',
+    leadId,
+    status: result.status,
+    httpStatus: result.httpStatus,
+    apiLeadId: result.apiLeadId,
+    error: result.error,
+  }));
+  // O registro nunca pode impedir o aviso ao vendedor.
   try {
-    // Remove emojis and special unicode characters that may cause API issues
-    const sanitizedName = leadName.replace(/[\u{1F300}-\u{1F9FF}]|[\u{2600}-\u{26FF}]|[\u{2700}-\u{27BF}]|[\u{1F600}-\u{1F64F}]|[\u{1F680}-\u{1F6FF}]/gu, '').trim();
-
-    const res = await fetch(LEADS_API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        leadPhone: leadPhone.replace(/\D/g, ''),
-        leadName: sanitizedName || leadName,
-        link: cleanVehicleUrl(vehicleUrl),
-      }),
-      signal: AbortSignal.timeout(LEADS_API_TIMEOUT_MS),
+    await prisma.leadApiLog.create({
+      data: {
+        leadId, leadName, leadPhone, vehicleUrl, sellerName,
+        status: result.status,
+        httpStatus: result.httpStatus,
+        apiLeadId: result.apiLeadId,
+        error: result.error,
+      },
     });
-
-    if (!res.ok) {
-      console.log(JSON.stringify({
-        level: 'warn',
-        msg: '[seller-notify] leads API returned error',
-        status: res.status,
-      }));
-      return null;
-    }
-
-    const data = await res.json() as LeadsApiResponse;
-    console.log(JSON.stringify({
-      level: 'info',
-      msg: '[seller-notify] leads API success',
-      sellerPhone: data.customer?.phone,
-      sellerName: data.customer?.fantasyName,
-    }));
-    return data;
   } catch (err) {
     console.log(JSON.stringify({
       level: 'error',
-      msg: '[seller-notify] leads API failed',
+      msg: '[seller-notify] failed to write leads API log',
+      leadId,
       error: err instanceof Error ? err.message : String(err),
     }));
-    return null;
   }
+  return result.data;
 }
 
 const SHORT_LINK_BASE = 'https://autoscar.com.br/carros/';
@@ -697,7 +677,7 @@ async function sendLeadToSellers(
       ? { name: known.sellerName, phone: known.sellerPhone, email: known.sellerEmail }
       : null;
     if (!customer) {
-      const apiResult = await sendLeadToApi(leadPhone, lead.name, lead.vehicleUrl!);
+      const apiResult = await registerLeadInApi(leadId, leadPhone, lead.name, lead.vehicleUrl!);
       if (apiResult?.customer && (apiResult.customer.phone || apiResult.customer.email)) {
         customer = apiResult.customer;
       }
