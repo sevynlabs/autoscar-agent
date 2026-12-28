@@ -392,7 +392,7 @@ export default function GruposPage() {
               </div>
               <div>
                 <label className={labelCls}>Carros por post</label>
-                <input type="number" min={1} max={6} value={form.carsPerPost} onChange={(e) => set('carsPerPost', Number(e.target.value))} className={inputCls} />
+                <input type="number" min={1} value={form.carsPerPost} onChange={(e) => set('carsPerPost', Number(e.target.value))} className={inputCls} />
               </div>
             </div>
             <p className="text-xs text-neutral-500 dark:text-neutral-400">24 horas depois da enquete, o grupo recebe carros dos modelos mais votados (entre 8h e 21h).</p>
