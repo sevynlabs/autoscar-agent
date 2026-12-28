@@ -323,7 +323,7 @@ async function hasWorkingPhoto(ad: { photo: string | null }): Promise<boolean> {
 }
 
 async function buildOffers(type: OfferType, cfg: CommunityConfig): Promise<Built | null> {
-  const n = Math.max(1, Math.min(cfg.carsPerPost, 6));
+  const n = Math.max(1, cfg.carsPerPost);
   // Busca candidatos a mais e descarta os que estão sem foto ou com a foto
   // fora do ar: regra do grupo, oferta só com foto.
   const find = { new_offers: findNewAds, deals: findDeals, variety: findVariety };

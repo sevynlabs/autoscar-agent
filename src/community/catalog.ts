@@ -336,7 +336,7 @@ export async function findDeals(limit: number) {
         ...notRecentlyPosted(),
       },
       orderBy: { priceDroppedAt: 'desc' },
-      take: 50,
+      take: Math.max(50, limit * 2),
     });
     const cheap = await prisma.catalogAd.findMany({
       where: {
@@ -347,7 +347,7 @@ export async function findDeals(limit: number) {
         ...notRecentlyPosted(),
       },
       orderBy: { price: 'asc' },
-      take: 50,
+      take: Math.max(50, limit * 2),
     });
     return [drops, cheap];
   });

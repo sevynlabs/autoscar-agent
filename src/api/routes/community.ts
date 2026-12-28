@@ -26,10 +26,9 @@ const configSchema = z.object({
   photoUrl: z.string().url().nullable().or(z.literal('')).optional(),
   adminPhones: z.array(z.string()).max(20).optional(),
   ctaPhone: z.string().max(20).optional(),
-  carsPerPost: z.number().int().min(1).max(6).optional(),
+  carsPerPost: z.number().int().min(1).optional(),
   schedule: z
     .array(z.object({ time: hhmm, type: z.enum(POST_TYPES), days: z.array(z.number().int().min(0).max(6)).optional() }))
-    .max(12)
     .optional(),
   pollDay: z.number().int().min(0).max(6).optional(),
   pollTime: hhmm.optional(),
