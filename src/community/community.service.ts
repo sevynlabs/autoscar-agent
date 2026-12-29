@@ -8,6 +8,7 @@ import { getEvolutionSender } from '../whatsapp/evolution-sender.js';
 import { MIN_YEAR, commandVocabulary, composePost, findByCommand, findDeals, findNewAds, findRequested, findVariety, popularModels, publishable, syncCatalog } from './catalog.js';
 import { commandIntro, describeCommand, isTarget, parseCommand } from './command.js';
 import { cleanOption, interleave, pollOffersIntro, shareSlots, votedOptions } from './poll-offers.js';
+import { savePollSecret, tallyPoll } from './poll-votes.js';
 import {
   DEFAULT_AI_PROMPT,
   adCaption,
@@ -247,8 +248,17 @@ async function sendOne(instance: string, jid: string, m: Message): Promise<strin
         }
       }
       return (await evolutionClient.sendText(instance, jid, m.text)).key.id;
-    case 'poll':
-      return evolutionClient.sendPoll(instance, jid, m.question, m.options);
+    case 'poll': {
+      const sent = await evolutionClient.sendPoll(instance, jid, m.question, m.options);
+      // A enquete já está no grupo: um erro aqui não pode contar como falha de envio.
+      try {
+        if (!sent.id || !sent.secret) throw new Error('a Evolution não devolveu o segredo da enquete');
+        await savePollSecret(sent.id, sent.secret, sent.sender);
+      } catch (err) {
+        log('enquete enviada, mas os votos não poderão ser lidos', { jid, error: (err as Error).message });
+      }
+      return sent.id;
+    }
   }
 }
 
@@ -383,26 +393,44 @@ async function buildBlog(cfg: CommunityConfig): Promise<Built | null> {
   };
 }
 
-/** Resultado da enquete anterior somado em todos os grupos. */
-export async function pollResults(postId: string): Promise<{ voters: number; counts: Record<string, number> } | null> {
+export interface PollResults {
+  voters: number;
+  counts: Record<string, number>;
+  /** Votos que chegaram e não puderam ser lidos. */
+  unread: number;
+  /** Em algum grupo não dá para saber os votos: o zero não quer dizer "ninguém votou". */
+  unavailable: boolean;
+}
+
+/** Resultado da enquete somado em todos os grupos. */
+export async function pollResults(postId: string): Promise<PollResults | null> {
   const post = await prisma.communityPost.findUnique({ where: { id: postId } });
   const payload = (post?.payload ?? {}) as any;
   const options: string[] = payload.options ?? [];
   const sends: GroupSend[] = payload.sends ?? [];
   if (!post || options.length === 0) return null;
-  const cfg = await getConfig();
-  const instance = await resolveInstance(cfg);
   const total: Record<string, number> = Object.fromEntries(options.map((o) => [o, 0]));
   let voters = 0;
+  let unread = 0;
+  let unavailable = false;
   for (const s of sends) {
     if (!s.pollMessageId) continue;
     try {
-      const r = await evolutionClient.getPollResults(instance, s.pollMessageId, options);
+      let r: { voters: number; counts: Record<string, number>; unread?: number } | null = await tallyPoll(s.pollMessageId, options);
+      if (!r) {
+        // Enquete de antes da leitura própria: só resta o que a Evolution guardou.
+        r = await evolutionClient.getPollResults(await resolveInstance(await getConfig()), s.pollMessageId, options);
+        if (r.voters === 0) unavailable = true;
+      }
       voters += r.voters;
+      unread += r.unread ?? 0;
       for (const [k, v] of Object.entries(r.counts)) total[k] = (total[k] ?? 0) + v;
-    } catch {}
+    } catch (err) {
+      unavailable = true;
+      log('não consegui ler os votos', { postId, group: s.number, error: (err as Error).message });
+    }
   }
-  return { voters, counts: total };
+  return { voters, counts: total, unread, unavailable };
 }
 
 /** Carros por rodada da enquete. */

@@ -345,6 +345,28 @@ model CommunityPost {
   @@index([type])
 }
 
+// Enquete enviada a um grupo: o segredo abre os votos, que chegam cifrados.
+model CommunityPollMessage {
+  id        String              @id // id da mensagem no WhatsApp
+  secret    String              // base64
+  sender    String?             // JID de quem enviou
+  createdAt DateTime            @default(now())
+  votes     CommunityPollVote[]
+}
+
+// Último voto de cada pessoa. `voter` é só o resumo (SHA-256) da identificação.
+model CommunityPollVote {
+  pollMessageId String
+  voter         String
+  selected      String[] // SHA-256 das opções marcadas
+  readable      Boolean  @default(true)
+  votedAt       DateTime
+
+  poll CommunityPollMessage @relation(fields: [pollMessageId], references: [id], onDelete: Cascade)
+
+  @@id([pollMessageId, voter])
+}
+
 // Espelho dos anúncios do portal autoscar.com.br (sincronizado todo dia).
 model CatalogAd {
   id             Int       @id // id do anúncio no portal
