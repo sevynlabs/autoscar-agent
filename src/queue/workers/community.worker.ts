@@ -8,6 +8,7 @@ import {
   checkCapacity,
   getConfig,
   runCatalogSync,
+  runCommand,
   runDuePollOffers,
   runPost,
   scheduleOf,
@@ -110,6 +111,8 @@ export function startCommunityWorker(): Worker {
           return runCatalogSync(null);
         case 'capacity':
           return checkCapacity();
+        case 'command':
+          return runCommand(job.data);
         case 'manual':
           return sendManual(job.data.text, job.data.imageUrl || undefined);
       }

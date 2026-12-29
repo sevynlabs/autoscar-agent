@@ -3,7 +3,8 @@
 // (sem ele, cada chamada vem embaralhada e a paginação repete/perde anúncios).
 import type { Prisma } from '@prisma/client';
 import prisma from '../db/prisma.js';
-import { matchModels } from './poll-offers.js';
+import { matchModels, type CatalogModel } from './poll-offers.js';
+import { applyCommand, type Command } from './command.js';
 
 const API_BASE = 'https://dhqmwf73sb.execute-api.us-east-1.amazonaws.com/prd';
 // As fotos dos anúncios (images/users/...) ficam no bucket autoscar-assets-prd;
@@ -387,6 +388,44 @@ export async function findRequested(option: string, limit: number) {
     }
     return [ads];
   });
+}
+
+/** Modelos e cidades que existem hoje no portal, para entender o comando do painel. */
+export async function commandVocabulary(): Promise<{ models: CatalogModel[]; cities: string[] }> {
+  const [models, cities] = await Promise.all([
+    prisma.catalogAd.groupBy({ by: ['brand', 'model'], where: { active: true, model: { not: null } } }),
+    prisma.catalogAd.groupBy({ by: ['city'], where: { active: true, city: { not: null } } }),
+  ]);
+  return { models, cities: cities.map((c) => c.city!) };
+}
+
+/**
+ * Carros de um comando do painel. Valem as regras do grupo (foto, 2012 em
+ * diante) e o carro enviado nos últimos 14 dias fica de fora (`recent` conta
+ * quantos). Com ordem pedida ("mais baratos") ela manda; sem ordem, vale o
+ * mesmo rodízio de cidades e lojas das outras rodadas.
+ */
+export async function findByCommand(cmd: Command) {
+  const all = await prisma.catalogAd.findMany({ where: { ...publishable(), price: { gte: 10_000 } } });
+  const { ads: matched, ignored, targets } = applyCommand(cmd, all);
+  const cutoff = Date.now() - 14 * DAY;
+  const free = matched.filter((a) => !a.lastPostedAt || a.lastPostedAt.getTime() < cutoff);
+  let candidates: Candidates<(typeof all)[number]>;
+  if (cmd.sort) {
+    candidates = { home: free, away: [] };
+  } else {
+    for (let i = free.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [free[i], free[j]] = [free[j], free[i]];
+    }
+    const state = await rotationState();
+    const isHome = (a: (typeof all)[number]) => a.city?.trim().toLowerCase() === HOME_CITY.toLowerCase();
+    candidates = {
+      home: rotateStores([free.filter(isHome)], free.length, state),
+      away: rotateStores([free.filter((a) => !isHome(a))], free.length, state),
+    };
+  }
+  return { candidates, ordered: cmd.sort !== null, total: free.length, recent: matched.length - free.length, ignored, targets };
 }
 
 /** Modelos mais anunciados — base para a enquete semanal. */
