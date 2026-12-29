@@ -5,7 +5,8 @@ import type { CommunityConfig, CommunityGroup, Prisma } from '@prisma/client';
 import prisma from '../db/prisma.js';
 import { evolutionClient } from '../whatsapp/evolution.client.js';
 import { getEvolutionSender } from '../whatsapp/evolution-sender.js';
-import { composePost, findDeals, findNewAds, findRequested, findVariety, popularModels, publishable, syncCatalog } from './catalog.js';
+import { MIN_YEAR, commandVocabulary, composePost, findByCommand, findDeals, findNewAds, findRequested, findVariety, popularModels, publishable, syncCatalog } from './catalog.js';
+import { commandIntro, describeCommand, isTarget, parseCommand } from './command.js';
 import { cleanOption, interleave, pollOffersIntro, shareSlots, votedOptions } from './poll-offers.js';
 import {
   DEFAULT_AI_PROMPT,
@@ -17,6 +18,7 @@ import {
   blogPostText,
   pollOptions,
   isRealCarPhoto,
+  modelsForRequest,
   type AdLike,
   type OfferType,
 } from './content.js';
@@ -548,7 +550,7 @@ export async function runPost(type: PostType, slotKey: string | null = null): Pr
 }
 
 async function publish(
-  type: PostType | 'poll_offers',
+  type: PostType | 'poll_offers' | 'command',
   slotKey: string | null,
   build: (cfg: CommunityConfig) => Promise<Built | null>,
 ): Promise<string | null> {
@@ -599,6 +601,132 @@ async function publish(
     log('post falhou', { type, error: (err as Error).message });
     return post.id;
   }
+}
+
+export interface CommandPreview {
+  label: string;
+  intro: string;
+  ads: { id: number; title: string; year: string | null; km: number | null; price: number; city: string | null; sellerName: string | null; photo: string | null; url: string }[];
+  /** Carros livres que atendem ao pedido (além dos escolhidos). */
+  total: number;
+  notes: string[];
+}
+
+/** Entende o comando do painel e escolhe os carros, sem enviar nada. */
+export async function previewCommand(text: string): Promise<CommandPreview> {
+  const cfg = await getConfig();
+  const { models, cities } = await commandVocabulary();
+  const cmd = parseCommand(text, models, cities);
+  const notes: string[] = [];
+
+  let found = await findByCommand(cmd);
+  let label = describeCommand({ ...cmd, targets: found.targets }, found.ignored);
+  // Nem modelo nem palavra do título: a IA tenta ("SUV", "onyx").
+  if (cmd.targets.length === 0 && found.ignored.length > 0) {
+    const nameOf = (m: (typeof models)[number]) => `${m.brand ?? ''} ${m.model ?? ''}`.trim();
+    const names = new Set(await modelsForRequest(text, models.map(nameOf), cfg.aiModel));
+    if (names.size === 0) {
+      return {
+        label, intro: '', ads: [], total: 0,
+        notes: [`Não entendi "${found.ignored.join(' ')}". Escreva a marca ou o modelo, por exemplo: envie 5 Onix 2023 até 80 mil.`],
+      };
+    }
+    cmd.targets = models.filter((m) => names.has(nameOf(m))).map((m, i) => ({ brand: m.brand, model: m.model, terms: [], group: i, quantity: null }));
+    cmd.terms = [];
+    found = await findByCommand(cmd);
+    label = describeCommand(cmd, found.ignored);
+    if (names.size > 3) label = label.replace(describeCommand({ ...cmd, years: [], yearMin: null, yearMax: null, priceMin: null, priceMax: null, kmMax: null, cities: [], onlyDrops: false }), 'Seleção especial');
+    notes.push(`Modelos escolhidos pela IA para o pedido: ${[...names].join(', ')}.`);
+  } else if (found.ignored.length > 0) {
+    notes.push(`Não encontrei "${found.ignored.join('", "')}" nos anúncios e deixei de fora da busca.`);
+  }
+
+  const fallback = Math.max(1, cfg.carsPerPost);
+  // Confere as fotos em lotes: uma a uma, um pedido grande demoraria minutos.
+  const checked = new Map<number, Promise<boolean>>();
+  const check = (ad: { id: number; photo: string | null }) => {
+    if (!checked.has(ad.id)) checked.set(ad.id, hasWorkingPhoto(ad));
+    return checked.get(ad.id)!;
+  };
+  type Found = typeof found.candidates.home;
+  const pick = async ({ home, away }: { home: Found; away: Found }, limit: number): Promise<Found> => {
+    if (found.ordered) {
+      const out: Found = [];
+      const queue = [...home];
+      while (out.length < limit && queue.length) {
+        const batch = queue.splice(0, Math.min(8, limit - out.length));
+        const ok = await Promise.all(batch.map(check));
+        out.push(...batch.filter((_, i) => ok[i]));
+      }
+      return out;
+    }
+    const ahead = [...home.slice(0, limit), ...away.slice(0, limit)];
+    for (let i = 0; i < ahead.length; i += 8) await Promise.all(ahead.slice(i, i + 8).map(check));
+    return composePost({ home, away }, limit, check);
+  };
+
+  // "3 HR-V e 2 Compass": cada modelo com a sua quantidade, intercalados.
+  const groups = [...new Set(cmd.targets.map((t) => t.group))];
+  const perModel = cmd.targets.some((t) => t.quantity !== null);
+  let n = cmd.quantity ?? fallback;
+  let ads: Found;
+  if (perModel) {
+    n = 0;
+    const lists: Found[] = [];
+    for (const g of groups) {
+      const targets = cmd.targets.filter((t) => t.group === g);
+      const wanted = targets[0].quantity ?? 1;
+      const mine = (list: Found) => list.filter((a) => targets.some((t) => isTarget(t, a)));
+      n += wanted;
+      lists.push(await pick({ home: mine(found.candidates.home), away: mine(found.candidates.away) }, wanted));
+    }
+    ads = interleave(lists);
+  } else {
+    ads = await pick(found.candidates, n);
+  }
+
+  if (ads.length === 0) {
+    notes.push(
+      found.recent > 0
+        ? `Os ${found.recent} carros deste pedido já foram enviados nos últimos 14 dias.`
+        : `Nenhum carro do portal atende a este pedido. O grupo só recebe carros com foto e de ${MIN_YEAR} em diante.`,
+    );
+  } else if (ads.length < n) {
+    notes.push(`Você pediu ${n}, mas só há ${ads.length} para enviar${found.recent ? ` (${found.recent} já foram enviados nos últimos 14 dias)` : ''}.`);
+  }
+  return {
+    label,
+    intro: ads.length ? commandIntro(label, ads.length) : '',
+    ads: ads.map((a) => ({ id: a.id, title: a.title, year: a.year, km: a.km, price: a.price, city: a.city, sellerName: a.sellerName, photo: a.photo, url: a.url })),
+    total: found.total,
+    notes,
+  };
+}
+
+/** Envia os carros aprovados na prévia, na mesma ordem. */
+export async function runCommand(input: { text: string; intro: string; adIds: number[] }): Promise<string | null> {
+  return publish('command', null, async (cfg) => {
+    const rows = await prisma.catalogAd.findMany({ where: { ...publishable(), id: { in: input.adIds } } });
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const list: AdLike[] = [];
+    for (const id of input.adIds) {
+      const ad = byId.get(id);
+      // Saiu do portal ou perdeu a foto entre a prévia e o envio: não vai.
+      if (ad && (await hasWorkingPhoto(ad))) list.push(toAdLike(ad));
+    }
+    if (list.length === 0) return null;
+    return {
+      messages: [
+        { kind: 'text', text: input.intro },
+        ...list.map((ad): Message => ({ kind: 'image', url: ad.photo as string, caption: adCaption(ad, cfg.ctaPhone) })),
+      ],
+      title: `Comando: ${input.text}`,
+      body: input.intro,
+      imageUrl: list[0].photo ?? undefined,
+      payload: { ads: list.map((a) => ({ id: a.id, title: a.title, price: a.price, url: a.url })), command: input.text },
+      adIds: list.map((a) => a.id),
+    };
+  });
 }
 
 /** Sincronização do catálogo registrada no histórico (uma por dia pela agenda). */

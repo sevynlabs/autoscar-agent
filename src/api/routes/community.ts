@@ -10,6 +10,7 @@ import {
   applySettingsToGroups,
   getConfig,
   pollResults,
+  previewCommand,
   resetInviteLink,
   updateGroup,
 } from '../../community/community.service.js';
@@ -142,6 +143,27 @@ export default async function communityRoutes(fastify: FastifyInstance) {
       .safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: 'Mensagem inválida' });
     await getCommunityQueue().add('manual', parsed.data, { removeOnComplete: true, removeOnFail: 50 });
+    return { queued: true };
+  });
+
+  // Comando ao agente: a prévia só busca; nada vai ao grupo sem o envio.
+  fastify.post('/community/command/preview', async (request, reply) => {
+    const parsed = z.object({ text: z.string().trim().min(2).max(500) }).safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Escreva o que o agente deve enviar' });
+    return previewCommand(parsed.data.text);
+  });
+
+  fastify.post('/community/command/send', async (request, reply) => {
+    const parsed = z
+      .object({
+        text: z.string().trim().min(2).max(500),
+        intro: z.string().trim().min(1).max(1000),
+        adIds: z.array(z.number().int().positive()).min(1),
+      })
+      .safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Escolha pelo menos um carro e preencha a mensagem de abertura' });
+    const adIds = [...new Set(parsed.data.adIds)];
+    await getCommunityQueue().add('command', { ...parsed.data, adIds }, { removeOnComplete: true, removeOnFail: 50 });
     return { queued: true };
   });
 

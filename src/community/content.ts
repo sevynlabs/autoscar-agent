@@ -418,6 +418,21 @@ export async function dailyContent(model: string, prompt: string): Promise<Conte
   return { kind: 'tip', text: FALLBACK_TIPS[dayIndex % FALLBACK_TIPS.length] };
 }
 
+/**
+ * Pedido sem modelo conhecido no comando do painel ("SUVs", "onyx"): a IA
+ * aponta quais modelos do portal servem. Só vale nome que existe na lista.
+ */
+export async function modelsForRequest(text: string, names: string[], model: string): Promise<string[]> {
+  const ai = await ask(
+    model,
+    'Você relaciona pedidos de carros com uma lista de modelos. Responda só com nomes copiados da lista, um por linha, sem numeração. Se nada servir, responda NENHUM.',
+    `Pedido: "${text}"\n\nQuais modelos desta lista atendem ao tipo ou modelo pedido? Corrija erros de digitação e ignore ano, preço, cidade e quantidade.\n\nLista:\n${names.join('\n')}`,
+    600,
+  );
+  const wanted = new Set((ai ?? '').split('\n').map((l) => l.replace(/^[\s\-*•]+/, '').trim().toLowerCase()));
+  return names.filter((n) => wanted.has(n.toLowerCase()));
+}
+
 // ---------------------------------------------------------------------------
 // Enquete semanal
 // ---------------------------------------------------------------------------

@@ -79,12 +79,13 @@ const TYPE_LABEL: Record<string, string> = {
   blog: 'Artigo do blog',
   poll: 'Enquete da semana',
   poll_offers: 'Mais votados da enquete',
+  command: 'Comando ao agente',
   manual: 'Mensagem manual',
   catalog_sync: 'Sincronização do catálogo',
 };
 
 const TYPE_ICON: Record<string, typeof Car> = {
-  new_offers: Car, deals: Car, variety: Car, content: Sparkles, blog: Newspaper, poll: BarChart3, poll_offers: Car, manual: Send, catalog_sync: Database,
+  new_offers: Car, deals: Car, variety: Car, content: Sparkles, blog: Newspaper, poll: BarChart3, poll_offers: Car, command: Bot, manual: Send, catalog_sync: Database,
 };
 
 const STATUS_STYLE: Record<string, string> = {
@@ -133,7 +134,7 @@ function CopyButton({ text }: { text: string }) {
 
 export default function GruposPage() {
   const qc = useQueryClient();
-  const [tab, setTab] = useState<'grupos' | 'agenda' | 'config' | 'historico'>('grupos');
+  const [tab, setTab] = useState<'grupos' | 'comando' | 'agenda' | 'config' | 'historico'>('grupos');
   const [flash, setFlash] = useState<{ ok: boolean; text: string } | null>(null);
 
   const { data, isLoading, error } = useQuery({
@@ -259,7 +260,7 @@ export default function GruposPage() {
       {/* Abas */}
       <div className="flex gap-1 border-b border-neutral-200 dark:border-white/[0.06] overflow-x-auto">
         {([
-          ['grupos', 'Grupos'], ['agenda', 'Agenda e publicações'], ['config', 'Configurações'], ['historico', 'Histórico'],
+          ['grupos', 'Grupos'], ['comando', 'Comando ao agente'], ['agenda', 'Agenda e publicações'], ['config', 'Configurações'], ['historico', 'Histórico'],
         ] as const).map(([k, label]) => (
           <button key={k} onClick={() => setTab(k)}
             className={`px-3 sm:px-4 py-2 text-sm font-medium border-b-2 -mb-px whitespace-nowrap transition-colors ${tab === k ? 'border-red-600 text-red-600' : 'border-transparent text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200'}`}>
@@ -434,6 +435,13 @@ export default function GruposPage() {
         </div>
       )}
 
+      {tab === 'comando' && (
+        <AgentCommand
+          disabled={data.groups.length === 0}
+          onSent={() => { notify(true, 'Comando na fila. Acompanhe no Histórico.'); setTimeout(refresh, 3000); }}
+        />
+      )}
+
       {tab === 'config' && (
         <div className="grid lg:grid-cols-2 gap-4">
           <div className={`${card} p-4 sm:p-5 space-y-3`}>
@@ -575,6 +583,114 @@ function PostRow({ post }: { post: Post }) {
             <p className="text-xs text-red-600">Falhas: {sends.filter((s) => s.failed > 0).map((s) => `#${String(s.number).padStart(2, '0')} (${s.error ?? 'erro'})`).join(', ')}</p>
           )}
           {post.error && !sends.length && <p className="text-xs text-red-600">{post.error}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface CommandAd {
+  id: number; title: string; year: string | null; km: number | null; price: number;
+  city: string | null; sellerName: string | null; photo: string | null; url: string;
+}
+interface CommandPreview { label: string; intro: string; ads: CommandAd[]; total: number; notes: string[] }
+
+const COMMAND_EXAMPLES = ['Envie 5 Onix 2023', 'Mande 3 HR-V e 2 Compass', 'Strada até 90 mil em Uberlândia', '6 carros mais baratos'];
+
+/** Pedido em texto livre: o agente mostra os carros que achou e só envia depois do ok. */
+function AgentCommand({ onSent, disabled }: { onSent: () => void; disabled: boolean }) {
+  const [text, setText] = useState('');
+  const [asked, setAsked] = useState('');
+  const [result, setResult] = useState<CommandPreview | null>(null);
+  const [intro, setIntro] = useState('');
+
+  const search = useMutation({
+    mutationFn: (t: string) => api.post<CommandPreview>('/community/command/preview', { text: t }),
+    onMutate: () => setResult(null),
+    onSuccess: (r, t) => { setResult(r); setIntro(r.intro); setAsked(t); },
+  });
+  const send = useMutation({
+    mutationFn: () => api.post('/community/command/send', { text: asked, intro: intro.trim(), adIds: result?.ads.map((a) => a.id) }),
+    onSuccess: () => { setResult(null); setText(''); onSent(); },
+  });
+  const busy = search.isPending || send.isPending;
+  const run = () => { if (!busy && text.trim().length > 1) { send.reset(); search.mutate(text.trim()); } };
+  const error = (search.error ?? send.error) as Error | null;
+  const count = result?.ads.length ?? 0;
+
+  return (
+    <div className="space-y-4">
+      <div className={`${card} p-4 sm:p-5 space-y-3`}>
+        <div className="flex items-center gap-2"><Bot className="h-4 w-4 text-red-600" /><h2 className="font-semibold text-neutral-900 dark:text-white">Comando para o agente</h2></div>
+        <label htmlFor="agent-command" className="block text-xs text-neutral-500 dark:text-neutral-400">
+          Escreva quais carros enviar. Vale modelo, ano, preço, cidade, quilometragem e quantidade. Nada vai ao grupo antes de você conferir.
+        </label>
+        <textarea
+          id="agent-command" rows={2} maxLength={500} value={text} disabled={busy}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); run(); } }}
+          placeholder="Ex.: envie 5 carros do modelo Onix 2023"
+          className={`${inputCls} h-auto py-2`}
+        />
+        <div className="flex flex-wrap gap-2">
+          {COMMAND_EXAMPLES.map((ex) => (
+            <button key={ex} type="button" disabled={busy} onClick={() => setText(ex)}
+              className="h-8 px-3 rounded-full text-xs border border-neutral-200 dark:border-white/10 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-white/5 disabled:opacity-40">
+              {ex}
+            </button>
+          ))}
+        </div>
+        <button className={btnPrimary} disabled={busy || text.trim().length < 2} onClick={run}>
+          {search.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Car className="h-4 w-4" />} {search.isPending ? 'Buscando e conferindo fotos…' : 'Buscar carros'}
+        </button>
+        {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error.message}</p>}
+      </div>
+
+      {result && (
+        <div className={`${card} p-4 sm:p-5 space-y-4`}>
+          <div>
+            <h3 className="font-semibold text-neutral-900 dark:text-white">{result.label}</h3>
+            {count > 0 && (
+              <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
+                {count} {count === 1 ? 'carro escolhido' : 'carros escolhidos'} de {result.total.toLocaleString('pt-BR')} que atendem ao pedido.
+              </p>
+            )}
+            {result.notes.map((n) => <p key={n} className="text-sm text-amber-700 dark:text-amber-400 mt-1">{n}</p>)}
+          </div>
+
+          {count > 0 && (
+            <>
+              <div>
+                <label htmlFor="agent-intro" className={labelCls}>Mensagem de abertura</label>
+                <textarea id="agent-intro" rows={3} maxLength={1000} value={intro} onChange={(e) => setIntro(e.target.value)} className={`${inputCls} h-auto py-2`} />
+              </div>
+              <ul className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {result.ads.map((a) => (
+                  <li key={a.id} className="flex gap-3 p-2 rounded-lg border border-neutral-200 dark:border-white/10">
+                    {/* eslint-disable-next-line @next/next/no-img-element -- foto externa (S3 do portal), sem otimização do Next */}
+                    {a.photo && <img src={a.photo} alt="" loading="lazy" className="w-24 h-20 rounded-md object-cover shrink-0" />}
+                    <div className="min-w-0 flex-1 text-xs text-neutral-500 dark:text-neutral-400">
+                      <a href={a.url} target="_blank" rel="noreferrer" className="block text-sm font-medium text-neutral-900 dark:text-white line-clamp-2 hover:underline">{a.title}</a>
+                      <p>{[a.year, a.km != null ? `${a.km.toLocaleString('pt-BR')} km` : null, a.city].filter(Boolean).join(' · ')}</p>
+                      <p className="text-sm font-semibold text-neutral-900 dark:text-white">R$ {a.price.toLocaleString('pt-BR')}</p>
+                    </div>
+                    <button type="button" disabled={busy} aria-label={`Tirar ${a.title} da lista`} title="Tirar da lista"
+                      onClick={() => setResult({ ...result, ads: result.ads.filter((x) => x.id !== a.id) })}
+                      className="self-start h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-md text-neutral-400 hover:text-red-600 hover:bg-neutral-100 dark:hover:bg-white/5 disabled:opacity-40">
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <div className="flex flex-wrap gap-2">
+                <button className={btnPrimary} disabled={busy || disabled || !intro.trim()}
+                  onClick={() => window.confirm(`Enviar ${count} ${count === 1 ? 'carro' : 'carros'} agora para todos os grupos?`) && send.mutate()}>
+                  {send.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} Enviar {count} {count === 1 ? 'carro' : 'carros'} ao grupo
+                </button>
+                <button className={btn} disabled={busy} onClick={() => search.mutate(asked)}><RefreshCw className="h-4 w-4" /> Buscar outros</button>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>
