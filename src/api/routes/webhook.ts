@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { getMessageQueue } from '../../queue/queues.js';
 import prisma from '../../db/prisma.js';
+import { recordVote, voteFromEvent } from '../../community/poll-votes.js';
 import type { MessageJobData } from '../../queue/jobs/message.job.js';
 import { parseCloudApiMessage, parseEvolutionMessage, type ParsedInbound } from '../../whatsapp/inbound.js';
 
@@ -154,6 +155,19 @@ const webhookRoutes: FastifyPluginAsync = async (fastify) => {
       const info = body.data?.Info ?? {};
       const chat: string = info.Chat ?? '';
       const messageId: string = info.ID ?? `${Date.now()}`;
+
+      // Voto de enquete dos grupos, antes dos filtros que descartam mensagens de grupo.
+      const vote = voteFromEvent(body.data);
+      if (vote) {
+        try {
+          const outcome = await recordVote(vote);
+          fastify.log.info({ poll: vote.pollMessageId, outcome }, 'Poll vote');
+          return reply.send({ status: `vote_${outcome}` });
+        } catch (err) {
+          fastify.log.error({ poll: vote.pollMessageId, error: (err as Error).message }, 'Poll vote failed');
+          return reply.code(500).send({ status: 'vote_error' });
+        }
+      }
 
       if (info.IsFromMe) return reply.send({ status: 'ignored_self' });
       if (info.IsGroup || chat.endsWith('@g.us')) return reply.send({ status: 'ignored_group' });

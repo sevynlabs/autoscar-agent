@@ -535,9 +535,9 @@ function PostRow({ post }: { post: Post }) {
   const Icon = TYPE_ICON[post.type] ?? Send;
   const sends = post.payload?.sends ?? [];
   const isPoll = post.type === 'poll' && Array.isArray(post.payload?.options);
-  const { data: results, refetch, isFetching } = useQuery({
+  const { data: results, refetch, isFetching, isError } = useQuery({
     queryKey: ['poll-results', post.id],
-    queryFn: () => api.get<{ voters: number; counts: Record<string, number> }>(`/community/polls/${post.id}/results`),
+    queryFn: () => api.get<{ voters: number; counts: Record<string, number>; unread: number; unavailable: boolean }>(`/community/polls/${post.id}/results`),
     enabled: false,
   });
 
@@ -571,9 +571,18 @@ function PostRow({ post }: { post: Post }) {
               <button className={btn} onClick={() => refetch()} disabled={isFetching}>
                 {isFetching ? <Loader2 className="h-4 w-4 animate-spin" /> : <BarChart3 className="h-4 w-4" />} Ver votos
               </button>
-              {results && (
+              {isError && <p className="mt-2 text-xs text-red-600">Não consegui buscar os votos agora. Tente de novo.</p>}
+              {results && results.unavailable && (
+                <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">
+                  {results.voters > 0 ? 'Resultado parcial: em algum grupo não foi possível ler os votos.' : 'Não foi possível ler os votos desta enquete. Isso não quer dizer que ninguém votou.'}
+                </p>
+              )}
+              {results && results.unread > 0 && (
+                <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">{results.unread} {results.unread === 1 ? 'voto chegou, mas não pôde ser lido' : 'votos chegaram, mas não puderam ser lidos'}.</p>
+              )}
+              {results && (results.voters > 0 || (!results.unavailable && results.unread === 0)) && (
                 <ul className="mt-2 text-xs space-y-1">
-                  <li className="text-neutral-500">{results.voters} pessoa(s) votaram</li>
+                  <li className="text-neutral-500">{results.voters === 0 ? 'Ninguém votou ainda' : results.voters === 1 ? '1 pessoa votou' : `${results.voters} pessoas votaram`}</li>
                   {Object.entries(results.counts).sort((a, b) => b[1] - a[1]).map(([o, c]) => <li key={o}>{o}: <strong>{c}</strong></li>)}
                 </ul>
               )}

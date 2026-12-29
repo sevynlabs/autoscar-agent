@@ -418,11 +418,23 @@ export const evolutionClient = {
     return messageId(data);
   },
 
-  /** Single-choice poll. Returns the poll message id (needed for results). */
-  async sendPoll(instanceName: string, to: string, question: string, options: string[]): Promise<string> {
+  /**
+   * Single-choice poll. Returns the poll message id plus the secret (base64)
+   * and sender JID needed to decrypt its votes (see community/poll-votes.ts).
+   */
+  async sendPoll(
+    instanceName: string,
+    to: string,
+    question: string,
+    options: string[],
+  ): Promise<{ id: string; secret: string | null; sender: string | null }> {
     const client = await forInstance(instanceName);
     const { data } = await client.post('/send/poll', { number: to, question, options, maxAnswer: 1 });
-    return messageId(data);
+    return {
+      id: messageId(data),
+      secret: data?.data?.Message?.messageContextInfo?.messageSecret ?? null,
+      sender: jidToString(data?.data?.Info?.Sender) || null,
+    };
   },
 
   /**
