@@ -664,13 +664,13 @@ function AgentCommand({ onSent, disabled }: { onSent: () => void; disabled: bool
                 <label htmlFor="agent-intro" className={labelCls}>Mensagem de abertura</label>
                 <textarea id="agent-intro" rows={3} maxLength={1000} value={intro} onChange={(e) => setIntro(e.target.value)} className={`${inputCls} h-auto py-2`} />
               </div>
-              <ul className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <ul className="grid lg:grid-cols-2 2xl:grid-cols-3 gap-3">
                 {result.ads.map((a) => (
                   <li key={a.id} className="flex gap-3 p-2 rounded-lg border border-neutral-200 dark:border-white/10">
                     {/* eslint-disable-next-line @next/next/no-img-element -- foto externa (S3 do portal), sem otimização do Next */}
                     {a.photo && <img src={a.photo} alt="" loading="lazy" className="w-24 h-20 rounded-md object-cover shrink-0" />}
                     <div className="min-w-0 flex-1 text-xs text-neutral-500 dark:text-neutral-400">
-                      <a href={a.url} target="_blank" rel="noreferrer" className="block text-sm font-medium text-neutral-900 dark:text-white line-clamp-2 hover:underline">{a.title}</a>
+                      <a href={a.url} target="_blank" rel="noreferrer" className="text-sm font-medium text-neutral-900 dark:text-white line-clamp-2 hover:underline">{a.title}</a>
                       <p>{[a.year, a.km != null ? `${a.km.toLocaleString('pt-BR')} km` : null, a.city].filter(Boolean).join(' · ')}</p>
                       <p className="text-sm font-semibold text-neutral-900 dark:text-white">R$ {a.price.toLocaleString('pt-BR')}</p>
                     </div>
